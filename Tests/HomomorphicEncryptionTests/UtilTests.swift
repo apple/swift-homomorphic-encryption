@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -26,6 +26,37 @@ struct UtilTests {
         #expect(![1, 1, 2].allUnique())
         #expect(![1, 2, 1].allUnique())
         #expect(![2, 1, 1].allUnique())
+    }
+
+    @Test
+    func constantTimeEquals() {
+        func runTest<T: FixedWidthInteger & Sendable>(_: T.Type) {
+            let data = [T](1...16)
+            #expect(data.constantTimeEquals(data))
+            #expect(data.constantTimeEquals([T](1...16)))
+            #expect([T]().constantTimeEquals([]))
+
+            // A mismatch must be detected wherever it occurs, since the comparison does not exit early.
+            for index in data.indices {
+                var other = data
+                other[index] ^= 1
+                #expect(!data.constantTimeEquals(other))
+                #expect(!other.constantTimeEquals(data))
+            }
+
+            // A count mismatch is not equal, and does not read out of bounds.
+            #expect(!data.constantTimeEquals(Array(data.dropLast())))
+            #expect(!data.constantTimeEquals(Array(data.dropFirst())))
+            #expect(!data.constantTimeEquals(data + [0]))
+            #expect(!data.constantTimeEquals([]))
+            #expect(![T]().constantTimeEquals(data))
+        }
+
+        runTest(Int.self)
+        runTest(Int32.self)
+        runTest(UInt8.self)
+        runTest(UInt64.self)
+        runTest(UInt128.self)
     }
 
     @Test

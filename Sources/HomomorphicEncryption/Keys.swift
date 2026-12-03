@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -41,6 +41,18 @@ extension SecretKey: PolyCollection {
     @inlinable
     public func polyContext() -> PolyContext<Scheme.Scalar> {
         poly.context
+    }
+}
+
+extension SecretKey: RedactedDescribable {
+    public var description: String {
+        "SecretKey<\(Scheme.self)>(\(poly.context))"
+    }
+
+    /// - Warning: Includes the raw secret key coefficients. Use only for local debugging (e.g. `po` in the
+    /// debugger); never log, persist, or otherwise expose this value.
+    public var debugDescription: String {
+        "SecretKey<\(Scheme.self)>(\(poly.context), \(poly))"
     }
 }
 
@@ -128,13 +140,22 @@ public struct EvaluationKey<Scheme: HeScheme>: Equatable, Sendable {
             hasRelinearizationKey: relinearizationKey != nil)
     }
 
+    /// Initializes an ``EvaluationKey`` from its Galois and relinearization keys.
+    ///
+    /// Every construction path, including key generation and deserialization, goes through this initializer, so it
+    /// is where the keys' seeds are checked for repeats.
+    /// - Parameters:
+    ///   - galoisKey: Galois key.
+    ///   - relinearizationKey: Relinearization key.
+    /// - Throws: ``HeError/duplicateSeed(seed:)`` if two ciphertexts across the keys share a seed.
     @inlinable
     init(
         galoisKey: GaloisKey<Scheme>?,
-        relinearizationKey: RelinearizationKey<Scheme>?)
+        relinearizationKey: RelinearizationKey<Scheme>?) throws
     {
         self.galoisKey = galoisKey
         self.relinearizationKey = relinearizationKey
+        try validateUniqueSeeds()
     }
 }
 
@@ -195,6 +216,7 @@ extension EvaluationKeyConfig {
     /// If true, this configuration can be used whenever `other` is used.
     /// - Parameter other: The `EvaluationKeyConfig` to check containment with.
     /// - Returns: `true` if containment holds, `false` otherwise.
+    @inlinable
     package func contains(_ other: EvaluationKeyConfig) -> Bool {
         let containsRelinearizationKey: Bool = hasRelinearizationKey || !other.hasRelinearizationKey
         let containsGaloisElements: Bool = Set(galoisElements).isSuperset(of: other.galoisElements)

@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -36,6 +36,34 @@ extension FixedWidthInteger {
             result += mod
         }
         return result
+    }
+}
+
+extension Array where Element: FixedWidthInteger {
+    /// Constant-time equality comparison.
+    ///
+    /// Compares all elements using bitwise operations with no data-dependent branching or early exit, so the running
+    /// time depends only on the number of elements and not on the values being compared. This makes it safe to compare
+    /// arrays holding secret data (e.g. polynomial coefficients or serialized key bytes) without leaking their
+    /// contents through timing. `Array`'s own `==` instead returns as soon as it finds a differing element, leaking
+    /// the length of the matching prefix.
+    ///
+    /// The element count is not treated as secret, so it is compared with an ordinary early-exiting check.
+    /// - Parameter other: Array to compare against.
+    /// - Returns: Whether the two arrays have equal counts and elements.
+    @inlinable
+    package func constantTimeEquals(_ other: Self) -> Bool {
+        guard count == other.count else {
+            return false
+        }
+        // Accumulate the bitwise difference of every element without branching; `difference` is non-zero if and only
+        // if at least one pair of elements differs. Every iteration always executes, so the running time does not
+        // reveal where (or whether) a mismatch occurs.
+        var difference: Element = 0
+        for index in indices {
+            difference |= self[index] ^ other[index]
+        }
+        return difference == 0
     }
 }
 
@@ -132,3 +160,18 @@ extension Array where Element: ScalarType {
         return width32.reduce(Width32<Self.Element>(1)) { $0 * $1 }
     }
 }
+
+/// A type whose default `Mirror`-based description would expose sensitive data (e.g. ciphertext or plaintext
+/// coefficients), so it must explicitly decide what `description` and `debugDescription` reveal instead of
+/// falling back to reflection.
+///
+/// Conforming to this protocol instead of `CustomStringConvertible` directly ensures neither string
+/// representation is left to reflection, which would print stored properties verbatim. `description` should
+/// stay redacted, since it feeds `print()`, string interpolation, and error messages that may end up in logs.
+/// `debugDescription` may deliberately expose sensitive data for local debugging (e.g. `po` in the debugger) —
+/// conformers that do so must document it with a `- Warning:` so call sites don't assume it's safe to log.
+///
+/// - Warning: Do not add a default implementation of `description` or `debugDescription` in an extension of
+/// this protocol. Doing so would let conformers skip writing their own implementation, defeating the purpose
+/// of this protocol.
+protocol RedactedDescribable: CustomStringConvertible, CustomDebugStringConvertible {}

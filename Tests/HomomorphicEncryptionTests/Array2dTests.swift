@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -36,6 +36,40 @@ struct Array2dTests {
         runTest(Int64.self)
         runTest(UInt64.self)
         runTest(UInt128.self)
+    }
+
+    @Test
+    func equality() {
+        func runTest<T: FixedWidthInteger & Sendable>(_: T.Type) {
+            let data = [T](1...16)
+            let array = Array2d(data: data, rowCount: 2, columnCount: 8)
+            #expect(array == Array2d(data: data, rowCount: 2, columnCount: 8))
+
+            // A mismatch must be detected wherever it occurs, since the comparison does not exit early.
+            for index in data.indices {
+                var other = data
+                other[index] ^= 1
+                #expect(array != Array2d(data: other, rowCount: 2, columnCount: 8))
+            }
+
+            // Equal elements in a different shape are not equal.
+            #expect(array != Array2d(data: data, rowCount: 8, columnCount: 2))
+            #expect(array != Array2d(data: data, rowCount: 4, columnCount: 4))
+            #expect(array != Array2d(data: data, rowCount: 16, columnCount: 1))
+            #expect(array != Array2d<T>(data: [], rowCount: 0, columnCount: 0))
+        }
+
+        runTest(Int.self)
+        runTest(Int32.self)
+        runTest(UInt8.self)
+        runTest(UInt64.self)
+        runTest(UInt128.self)
+
+        // Arrays of non-integer elements remain `Equatable`.
+        let floats = Array2d<Float>(data: [1.0, 2.0, 3.0, 4.0], rowCount: 2, columnCount: 2)
+        #expect(floats == Array2d<Float>(data: [1.0, 2.0, 3.0, 4.0], rowCount: 2, columnCount: 2))
+        #expect(floats != Array2d<Float>(data: [1.0, 2.0, 3.0, 5.0], rowCount: 2, columnCount: 2))
+        #expect(floats != Array2d<Float>(data: [1.0, 2.0, 3.0, 4.0], rowCount: 1, columnCount: 4))
     }
 
     @Test

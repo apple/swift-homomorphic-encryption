@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -38,5 +38,46 @@ struct ExpansionTests {
         try PirTestUtils.ExpansionTests.multipleCiphertextsRoundtrip(scheme: NoOpScheme.self)
         try PirTestUtils.ExpansionTests.multipleCiphertextsRoundtrip(scheme: Bfv<UInt32>.self)
         try PirTestUtils.ExpansionTests.multipleCiphertextsRoundtrip(scheme: Bfv<UInt64>.self)
+    }
+
+    @Test(arguments: PirKeyCompressionStrategy.allCases)
+    func expansionGaloisElementReachesTarget(keyCompression: PirKeyCompressionStrategy) throws {
+        typealias Util = PirUtil<Bfv<UInt64>>
+        for degree in [32, 4096] {
+            let galoisElements = MulPir<Bfv<UInt64>>.evaluationKeyConfig(
+                expandedQueryCount: degree,
+                degree: degree,
+                keyCompression: keyCompression).galoisElements
+            for logStep in 1...degree.log2 {
+                let targetElement = 1 << (degree.log2 - logStep + 1) + 1
+                let (galoisElement, applyGaloisCount) = try Util.expansionGaloisElement(
+                    from: galoisElements,
+                    degree: degree,
+                    logStep: logStep)
+                let reached = UInt64(galoisElement).powMod(
+                    exponent: UInt64(applyGaloisCount),
+                    modulus: UInt64(2 * degree),
+                    variableTime: true)
+                #expect(reached == UInt64(targetElement))
+            }
+        }
+    }
+
+    @Test
+    func expansionGaloisElementRejectsUnusableElements() {
+        typealias Util = PirUtil<Bfv<UInt64>>
+        let degree = 32
+        #expect(throws: HeError.missingGaloisKey) {
+            try Util.expansionGaloisElement(from: [], degree: degree, logStep: 1)
+        }
+        // Invalid elements are skipped rather than trapped on, leaving nothing usable.
+        #expect(throws: HeError.missingGaloisKey) {
+            try Util.expansionGaloisElement(from: [-3, 0, 1, 4], degree: degree, logStep: 1)
+        }
+        // 3 is a valid Galois element, but the application count derived from it lands on
+        // `3^16 = 1 mod 64`, not on the target `degree + 1 = 33`.
+        #expect(throws: HeError.invalidGaloisElement(3)) {
+            try Util.expansionGaloisElement(from: [3], degree: degree, logStep: 1)
+        }
     }
 }

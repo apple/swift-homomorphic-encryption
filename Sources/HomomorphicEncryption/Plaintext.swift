@@ -1,4 +1,4 @@
-// Copyright 2024 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -207,8 +207,14 @@ extension Plaintext {
     }
 }
 
-extension Plaintext: CustomStringConvertible {
+extension Plaintext: RedactedDescribable {
     public var description: String {
-        "Plaintext<\(Scheme.self), \(Format.self)>(\(context), \(poly)"
+        "Plaintext<\(Scheme.self), \(Format.self)>(\(context))"
+    }
+
+    /// - Warning: Includes the raw plaintext coefficients. Use only for local debugging (e.g. `po` in the
+    /// debugger); never log, persist, or otherwise expose this value.
+    public var debugDescription: String {
+        "Plaintext<\(Scheme.self), \(Format.self)>(\(context), \(poly))"
     }
 }

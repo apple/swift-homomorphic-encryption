@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -45,17 +45,26 @@ package struct CrtComposer<T: ScalarType>: Sendable {
         }
     }
 
-    /// Returns an upper bound on the maximum value during a `crtCompose` call.
-    /// - Parameter moduli: Moduli in the polynomial context
-    /// - Returns: The upper bound.
+    /// Returns the minimum bit width of an unsigned integer type able to hold every intermediate value during a
+    /// `crtCompose` call.
+    ///
+    /// Composition accumulates with `addMod`, whose intermediate sum reaches `2 * q - 2`, for `q` the product of
+    /// ``polyContext``'s moduli. So the composed value type `V` must satisfy `q < V.max / 2`, which holds exactly when
+    /// `V.bitWidth` is at least the returned bit width.
+    /// - Returns: The minimum bit width.
     @inlinable
-    package static func composeMaxIntermediateValue(moduli: [T]) -> Double {
-        let moduli = moduli.map { Double($0) }
-        if moduli.count == 1 {
-            return moduli[0]
+    package func composeMinIntermediateBitWidth() -> Int {
+        // The bound is derived from the context's exact `q`, rather than from a `Double` product, which rounds to the
+        // significand's width and saturates to infinity for wide products. A `q` too large for `Width32` exceeds every
+        // supported composed value type.
+        guard let q = polyContext.modulus else {
+            preconditionFailure("modulus too large")
         }
-        let q = moduli.reduce(1.0, *)
-        return 2.0 * q
+        // `V` must satisfy `q < V.max / 2`, i.e. `q < 2^(V.bitWidth - 1) - 1`. So `q.significantBitCount + 1` bits
+        // suffice, unless `q` is all ones, i.e. `q == 2^q.significantBitCount - 1`, which needs one more bit.
+        let qBits = q.significantBitCount
+        let qIsAllOnes = q.nonzeroBitCount == qBits
+        return qBits + (qIsAllOnes ? 2 : 1)
     }
 
     /// Performs Chinese remainder theorem (CRT) composition on a list of
@@ -64,18 +73,21 @@ package struct CrtComposer<T: ScalarType>: Sendable {
     /// The composition yields a polynomial with coefficients in `[0, q - 1]`.
     /// - Parameter data:Data to compose. Each column must contain a
     /// coefficient's residues mod each modulus.
-    /// - Returns: The composed coefficients. Each coefficient must be able to
-    /// store values up to
-    /// `crtComposeMaxIntermediateValue`.
+    /// - Returns: The composed coefficients. `V` must have at least
+    /// `composeMinIntermediateBitWidth()` bits.
     /// - Throws: `HeError` upon failure to compose the polynomial.
     /// - Warning: `V`'s operations must be constant time to prevent leaking
     /// `poly` through timing.
     @inlinable
     package func compose<V: FixedWidthInteger & UnsignedInteger>(data: Array2d<T>) throws -> [V] {
         precondition(data.rowCount == polyContext.moduli.count)
-        precondition(Double(V.max) >= Self
-            .composeMaxIntermediateValue(moduli: polyContext.moduli))
+        // Traps if `q` does not fit in `V`.
         let q: V = polyContext.moduli.product()
+        // The `addMod` below sums two values in `[0, q)`, so `V` must hold `2 * q - 2` and satisfy the bound in
+        // `subtractIfExceeds`, whose difference mask is otherwise wrong. `addMod` only asserts this, so the check is
+        // load-bearing in release builds. It uses exact integer arithmetic, since `Double` arithmetic rounds, and
+        // saturates to infinity for wide `V`, making the check vacuous.
+        precondition(q < V.max / 2, "CRT modulus too large for composed value type")
         let puncturedProducts = polyContext.moduli.map { qi in q / V(qi) }
 
         var products: [V] = Array(repeating: 0, count: data.columnCount)
@@ -100,9 +112,8 @@ package struct CrtComposer<T: ScalarType>: Sendable {
     /// The composition yields a polynomial with coefficients in `[0, q)`.
     /// - Parameter poly: Polynomial whose coefficients to compose. Must have the
     /// same context as ``polyContext``.
-    /// - Returns: The composed coefficients. Each coefficient must be able to
-    /// store values up to
-    /// `crtComposeMaxIntermediateValue`.
+    /// - Returns: The composed coefficients. `V` must have at least
+    /// `composeMinIntermediateBitWidth()` bits.
     /// - Throws: `HeError` upon failure to compose the polynomial.
     /// - Warning: `V`'s operations must be constant time to prevent leaking
     /// `poly` through timing.

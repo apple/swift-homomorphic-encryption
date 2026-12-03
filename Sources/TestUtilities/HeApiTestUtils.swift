@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -565,6 +565,17 @@ public enum HeAPITestHelpers {
         let testEnv = try TestEnv(context: context, format: .simd)
         let data1 = testEnv.data1
         let data2 = testEnv.data2
+
+        func checkSerialization(_ innerProduct: Scheme.EvalCiphertext, expected: [Scheme.Scalar]) throws {
+            // NoOpScheme ciphertexts don't round-trip through serialization
+            guard Scheme.self != NoOpScheme.self else {
+                return
+            }
+            // The inner product must not keep the seed of a fresh input ciphertext
+            let deserialized = try Scheme.EvalCiphertext(deserialize: innerProduct.serialize(), context: context)
+            try testEnv.checkDecryptsDecodes(ciphertext: deserialized, format: .simd, expected: expected)
+        }
+
         for count in [4, 1257] {
             let innerProductData = zip(data1, data2)
                 .map { x, y in
@@ -578,6 +589,7 @@ public enum HeAPITestHelpers {
                 let plaintexts = Array(repeating: testEnv.evalPlaintext2, count: count)
                 let innerProduct = try ciphertexts.innerProduct(plaintexts: plaintexts)
                 try testEnv.checkDecryptsDecodes(ciphertext: innerProduct, format: .simd, expected: innerProductData)
+                try checkSerialization(innerProduct, expected: innerProductData)
 
                 let innerProductAsync = try await Scheme.innerProductAsync(
                     ciphertexts: ciphertexts,
@@ -586,6 +598,7 @@ public enum HeAPITestHelpers {
                     ciphertext: innerProductAsync,
                     format: .simd,
                     expected: innerProductData)
+                try checkSerialization(innerProductAsync, expected: innerProductData)
             }
             // no nil values
             do {
@@ -597,6 +610,7 @@ public enum HeAPITestHelpers {
                     count: count)
                 let innerProduct = try ciphertexts.innerProduct(plaintexts: plaintexts)
                 try testEnv.checkDecryptsDecodes(ciphertext: innerProduct, format: .simd, expected: innerProductData)
+                try checkSerialization(innerProduct, expected: innerProductData)
 
                 let innerProductAsync = try await Scheme.innerProductAsync(
                     ciphertexts: ciphertexts,
@@ -605,6 +619,7 @@ public enum HeAPITestHelpers {
                     ciphertext: innerProductAsync,
                     format: .simd,
                     expected: innerProductData)
+                try checkSerialization(innerProductAsync, expected: innerProductData)
             }
             // some nil values
             do {
@@ -616,6 +631,7 @@ public enum HeAPITestHelpers {
                     count: count) + [nil]
                 let innerProduct = try ciphertexts.innerProduct(plaintexts: plaintexts)
                 try testEnv.checkDecryptsDecodes(ciphertext: innerProduct, format: .simd, expected: innerProductData)
+                try checkSerialization(innerProduct, expected: innerProductData)
 
                 let innerProductAsync = try await Scheme.innerProductAsync(
                     ciphertexts: ciphertexts,
@@ -624,6 +640,7 @@ public enum HeAPITestHelpers {
                     ciphertext: innerProductAsync,
                     format: .simd,
                     expected: innerProductData)
+                try checkSerialization(innerProductAsync, expected: innerProductData)
             }
         }
     }

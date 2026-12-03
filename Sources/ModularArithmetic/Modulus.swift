@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -233,10 +233,14 @@ public struct ReduceModulus<T: CoreScalarType>: Equatable, Sendable {
             self.signedFactor = 0 // Unused
 
         case .ModulusSquared:
-            let reduceModulusAlpha = T.bitWidth - 2
+            let reduceModulusAlpha = T.bitWidth - 1
             self.shift = modulus.significantBitCount + reduceModulusAlpha
-            let numerator = T.DoubleWidth(1) << shift
+            // We want `floor(2^shift / p)`, which is `2^{T.bitWidth}` for `p` a power of two, and hence would not fit
+            // into a single word. Using `floor((2^shift - 1) / p)` instead yields `2^{T.bitWidth} - 1` in that case,
+            // and is unchanged for `p` not a power of two. See `reduceProduct` for why the off-by-one is harmless.
+            let numerator = (T.DoubleWidth(1) << shift) &- 1
             self.factor = numerator / T.DoubleWidth(modulus)
+            assert(factor.high == 0)
             self.signedFactor = 0 // Unused
         }
     }
@@ -327,6 +331,41 @@ public struct ReduceModulus<T: CoreScalarType>: Equatable, Sendable {
     /// Performs modular reduction of a product with modulus `p`.
     /// - Parameter x: Must be in `[0, p^2)`.
     /// - Returns: `x mod p` for `p`.
+    ///
+    /// Details:
+    /// - "Dhem, J. F. "Modified version of the Barrett algorithm." Technical report, Technical report (1994).
+    /// - See also Algorithm 2 from
+    ///   "Knezevic, Miroslav, Frederik Vercauteren, and Ingrid Verbauwhede.
+    ///   "Speeding up Barrett and Montgomery modular multiplications."
+    ///   IEEE Transactions on Compute 2 (2009).
+    ///   Available at
+    /// https://web.archive.org/web/20170830020846/http://homes.esat.kuleuven.be/~fvercaut/papers/bar_mont.pdf
+    ///
+    ///                  /         / |   x    |  \          / | 2^(n+alpha) | \ \
+    ///                  |   floor | |--------|  |  * floor | |-------------| | |
+    ///                  |         \ |2^n+beta| /           \ |      p      | / |
+    /// x mod p = floor  |------------------------------------------------------|
+    ///                  \            2^{alpha - beta}                         /
+    /// where `x = (x_{n + gamma - 1, ...., x_0)_2``, and modulus `p = (p_{n - 1}, ..., p_0)_2`, `p_{n-1} != 0`, and
+    /// `gamma <= n`.
+    ///
+    /// We use `beta = -2` and `alpha = T.bitWidth - 1`, which requires just a single conditional subtraction for all
+    /// `p <= ReduceModulus/max`. Concretely, let `t = T.bitWidth`, and write
+    /// * `factor = 2^{n + alpha} / p - e_1` for `0 <= e_1 <= 1`, where `e_1 <= 1`, rather than `e_1 < 1`, accounts for
+    ///   the off-by-one factor for `p` a power of two.
+    /// * `xShift = floor(x / 2^{n - 2}) = (x - r) / 2^{n - 2}` for `0 <= r <= 2^{n - 2} - 1`.
+    /// * `qHat = floor(xShift * factor / 2^{alpha - beta}) = xShift * factor / 2^{t + 1} - e_2` for `0 <= e_2 < 1`.
+    ///
+    /// Substituting the first two into the third yields
+    /// `qHat = (x - r) / p - xShift * e_1 / 2^{t + 1} - e_2`, so
+    /// `x / p - qHat = r / p + xShift * e_1 / 2^{t + 1} + e_2`, where
+    /// * `r / p <= (2^{n - 2} - 1) / 2^{n - 1} < 1 / 2`, using `p >= 2^{n - 1}`.
+    /// * `xShift * e_1 / 2^{t + 1} < 2^{n + 2} / 2^{t + 1} <= 1 / 2`, using `x < p^2 < 2^{2 * n}` and `n <= t - 2`.
+    /// * `e_2 < 1`.
+    ///
+    /// Hence `0 <= x / p - qHat < 2`, i.e. `0 <= x - qHat * p < 2 * p`, so a single conditional subtraction suffices.
+    /// Note, `n <= t - 2` follows from `p <= ReduceModulus/max`, and also ensures `xShift < 2^t` fits into a single
+    /// word.
     @inlinable
     public func reduceProduct(_ x: T.DoubleWidth) -> T {
         // Algorithm 2 from https://homes.esat.kuleuven.be/~fvercaut/papers/bar_mont.pdf
@@ -337,7 +376,8 @@ public struct ReduceModulus<T: CoreScalarType>: Equatable, Sendable {
         let xShift = x &>> nPlusBeta
         assert(xShift <= T.max)
         assert(xShift.high == 0)
-        let qHat = xShift.low.multipliedFullWidth(by: factor.low).high
+        // Divide by `2^{alpha - beta} = 2^{T.bitWidth + 1}`.
+        let qHat = xShift.low.multipliedFullWidth(by: factor.low).high &>> 1
         let z = x.low &- qHat &* modulus
         return z.subtractIfExceeds(modulus)
     }

@@ -16,6 +16,11 @@
 public struct Ciphertext<Scheme: HeScheme, Format: PolyFormat>: Equatable, Sendable {
     /// Context for HE computation.
     public let context: Context<Scheme>
+    /// Polynomials in the ciphertext.
+    ///
+    /// - Warning: A caller that rewrites the last polynomial must call ``Ciphertext/clearSeed()``.
+    /// ``seed`` is only valid while it still expands to that polynomial, because the seeded
+    /// serialization drops the polynomial and re-expands the seed in its place.
     @usableFromInline package var polys: [PolyRq<Scheme.Scalar, Format>]
     @usableFromInline var correctionFactor: Scheme.Scalar
     @usableFromInline var seed: [UInt8] = []
@@ -36,6 +41,10 @@ public struct Ciphertext<Scheme: HeScheme, Format: PolyFormat>: Equatable, Senda
         correctionFactor: Scheme.Scalar,
         seed: [UInt8] = [])
     {
+        // A seed that the random number generator cannot expand would fail much later, when the
+        // ciphertext is serialized or the seed is used. Wire seeds are validated before reaching here, so this only
+        // catches programming errors.
+        precondition(seed.isEmpty || seed.count == NistAes128Ctr.SeedCount)
         self.context = context
         self.polys = polys
         self.correctionFactor = correctionFactor
@@ -155,6 +164,10 @@ public struct Ciphertext<Scheme: HeScheme, Format: PolyFormat>: Equatable, Senda
         Scheme.isTransparent(ciphertext: self)
     }
 
+    /// Discards the ciphertext's seed, forcing later serialization to transmit every polynomial.
+    ///
+    /// Call this after rewriting the last polynomial of a ciphertext, since ``seed`` only remains
+    /// valid while it expands to that polynomial.
     @inlinable
     package mutating func clearSeed() {
         seed = []
@@ -339,9 +352,15 @@ extension Ciphertext: PolyCollection {
     }
 }
 
-extension Ciphertext: CustomStringConvertible {
+extension Ciphertext: RedactedDescribable {
     public var description: String {
-        "Ciphertext<\(Scheme.self), \(Format.self)>(\(context), \(polys), correctionFactor=\(correctionFactor)"
+        "Ciphertext<\(Scheme.self), \(Format.self)>(\(context), correctionFactor=\(correctionFactor))"
+    }
+
+    /// - Warning: Includes the raw ciphertext polynomials. Use only for local debugging (e.g. `po` in the
+    /// debugger); never log, persist, or otherwise expose this value.
+    public var debugDescription: String {
+        "Ciphertext<\(Scheme.self), \(Format.self)>(\(context), \(polys), correctionFactor=\(correctionFactor))"
     }
 }
 

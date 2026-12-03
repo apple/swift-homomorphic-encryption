@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,6 +19,18 @@ import Testing
 
 @Suite
 struct ScalarTests {
+    /// Moduli exercising every valid bit width, `2...Modulus/max.significantBitCount`, including the power of two and
+    /// the largest modulus at each bit width, where the Barrett factors are least accurate.
+    static func edgeCaseModuli<T: ScalarType>(_: T.Type) -> [T] {
+        let maxModulus = Modulus<T>.max
+        var moduli: [T] = [maxModulus, maxModulus - 1, 2, 3]
+        for bitCount in 2...maxModulus.significantBitCount {
+            let powerOfTwo = T(1) << (bitCount - 1)
+            moduli += [powerOfTwo, powerOfTwo + 1, (powerOfTwo << 1) - 1]
+        }
+        return moduli.filter { $0 >= 2 && $0 <= maxModulus }
+    }
+
     @Test
     func subtractIfExceeds() {
         do {
@@ -213,13 +225,18 @@ struct ScalarTests {
     @Test
     func multiplyConstantModulus() {
         func runMultiplyConstantModulusTest<T: ScalarType>(_: T.Type) {
-            for _ in 0...100 {
-                let p = T.random(in: 0..<(1 << (T.bitWidth - 1)))
-                let x = T.random(in: 0..<p)
-                let y = T.random(in: 0..<p)
-                let modulus = MultiplyConstantModulus(multiplicand: x, modulus: p, variableTime: true)
-                let prod = modulus.multiplyMod(y)
-                #expect(prod == x.multiplyMod(y, modulus: p, variableTime: true))
+            // `MultiplyConstantModulus` requires `2 * modulus` to not overflow, i.e. `p < 2^{T.bitWidth - 1}`.
+            for shift in 2...T.bitWidth - 1 {
+                for _ in 0...100 {
+                    let p = T.random(in: 2..<(1 << shift))
+                    let x = T.random(in: 0..<p)
+                    let y = T.random(in: 0..<p)
+                    let expected = x.multiplyMod(y, modulus: p, variableTime: true)
+                    for variableTime in [true, false] {
+                        let modulus = MultiplyConstantModulus(multiplicand: x, modulus: p, variableTime: variableTime)
+                        #expect(modulus.multiplyMod(y) == expected)
+                    }
+                }
             }
         }
         runMultiplyConstantModulusTest(UInt32.self)
@@ -257,7 +274,7 @@ struct ScalarTests {
     @Test
     func dividingFloor() {
         func runDividingFloorSingleWidthTest<T: ScalarType>(_: T.Type) {
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0..<100 {
                     let p = T.random(in: 2..<(1 << shift))
                     let modulus = Modulus<T>(modulus: p, variableTime: true)
@@ -269,7 +286,7 @@ struct ScalarTests {
         }
 
         func runDividingFloorDoubleWidthTest<T: ScalarType>(_: T.Type) {
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0..<100 {
                     let p = T.random(in: 2..<(1 << shift))
                     let modulus = Modulus<T>(modulus: p, variableTime: true)
@@ -291,7 +308,7 @@ struct ScalarTests {
     @Test
     func reduceSingleWord() {
         func runReduceSingleWordTest<T: ScalarType>(_: T.Type) {
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0..<100 {
                     let p = T.random(in: 2..<(1 << shift))
                     let modulus = ReduceModulus<T>(
@@ -318,7 +335,7 @@ struct ScalarTests {
                 return T(remainder < 0 ? remainder + T.SignedScalar(modulus) : remainder)
             }
 
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0..<100 {
                     let p = T.random(in: 3..<(1 << shift))
                     let modulus = ReduceModulus<T>(
@@ -342,9 +359,79 @@ struct ScalarTests {
     }
 
     @Test
+    func reduceModulusSquaredEdgeCases() {
+        func runReduceModulusSquaredEdgeCaseTest<T: ScalarType>(_: T.Type) {
+            for p in Self.edgeCaseModuli(T.self) {
+                let modulus = ReduceModulus(
+                    modulus: p,
+                    bound: ReduceModulus.InputBound.ModulusSquared,
+                    variableTime: true)
+                // `x * y` maximal, i.e. `reduceProduct` input closest to `p^2`.
+                #expect(modulus.multiplyMod(p - 1, p - 1) == (p - 1).multiplyMod(p - 1, modulus: p,
+                                                                                 variableTime: true))
+                for _ in 0..<100 {
+                    let x = T.random(in: 0..<p)
+                    let y = T.random(in: 0..<p)
+                    #expect(modulus.multiplyMod(x, y) == x.multiplyMod(y, modulus: p, variableTime: true))
+                }
+                continue
+            }
+        }
+        runReduceModulusSquaredEdgeCaseTest(UInt32.self)
+        runReduceModulusSquaredEdgeCaseTest(UInt64.self)
+    }
+
+    @Test
+    func reduceEdgeCases() {
+        func runReduceEdgeCaseTest<T: ScalarType>(_: T.Type) {
+            func slowSignedReduce(of x: T.SignedScalar, mod modulus: T) -> T {
+                let remainder = x.quotientAndRemainder(dividingBy: T.SignedScalar(modulus)).remainder
+                return T(remainder < 0 ? remainder + T.SignedScalar(modulus) : remainder)
+            }
+
+            for p in Self.edgeCaseModuli(T.self) {
+                let singleWordModulus = ReduceModulus(
+                    modulus: p,
+                    bound: ReduceModulus.InputBound.SingleWord,
+                    variableTime: true)
+                let doubleWordModulus = ReduceModulus(
+                    modulus: p,
+                    bound: ReduceModulus.InputBound.DoubleWord,
+                    variableTime: true)
+                let divisionModulus = Modulus(modulus: p, variableTime: true)
+
+                var singleWordInputs: [T] = [0, 1, p - 1, p, p + 1, T.max - 1, T.max]
+                var signedInputs: [T.SignedScalar] = [0, 1, -1, T.SignedScalar.min + 1, T.SignedScalar.max]
+                var doubleWordInputs: [T.DoubleWidth] = [0, 1, T.DoubleWidth(p), T.DoubleWidth.max - 1,
+                                                         T.DoubleWidth.max]
+                for _ in 0..<100 {
+                    singleWordInputs.append(T.random(in: 0...T.max))
+                    signedInputs.append(T.SignedScalar.random(in: (T.SignedScalar.min + 1)...T.SignedScalar.max))
+                    doubleWordInputs.append(T.DoubleWidth((
+                        high: T.random(in: 0...T.max),
+                        low: T.Magnitude.random(in: 0...T.Magnitude.max))))
+                }
+                for x in singleWordInputs {
+                    #expect(singleWordModulus.reduce(x) == x % p)
+                    #expect(divisionModulus.dividingFloor(dividend: x) == x / p)
+                }
+                for x in signedInputs {
+                    #expect(singleWordModulus.reduce(x) == slowSignedReduce(of: x, mod: p))
+                }
+                for x in doubleWordInputs {
+                    #expect(doubleWordModulus.reduce(x) == T(x % T.DoubleWidth(p)))
+                    #expect(divisionModulus.dividingFloor(dividend: x) == x / T.DoubleWidth(p))
+                }
+            }
+        }
+        runReduceEdgeCaseTest(UInt32.self)
+        runReduceEdgeCaseTest(UInt64.self)
+    }
+
+    @Test
     func reduceModulusSquared() {
         func runReduceModulusSquaredTest<T: ScalarType>(_: T.Type) {
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0...100 {
                     let p = T.random(in: 2..<(1 << shift))
                     let modulus = ReduceModulus(
@@ -365,7 +452,7 @@ struct ScalarTests {
     @Test
     func reduceDoubleWord() {
         func runReduceDoubleWordTest<T: ScalarType>(_: T.Type) {
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0...100 {
                     let p = T.random(in: 2..<(1 << shift))
                     let modulus = ReduceModulus(
@@ -387,7 +474,7 @@ struct ScalarTests {
     @Test
     func reduceMultiplyMod() {
         func runReduceMultiplyModTest<T: ScalarType>(_: T.Type) {
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0...100 {
                     let p = T.random(in: 2..<(1 << shift))
                     let modulus = ReduceModulus(

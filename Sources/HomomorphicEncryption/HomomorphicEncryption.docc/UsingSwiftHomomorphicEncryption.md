@@ -49,12 +49,11 @@ Swift Homomorphic Encryption aims to support all of the platforms where Swift is
 > Note: Swift Homomorphic Encryption relies on [SystemRandomNumberGenerator](https://developer.apple.com/documentation/swift/systemrandomnumbergenerator) as a cryptographically secure random number generator, which may have platform-dependent behavior.
 
 ### Swift / Xcode versions
-The following table maps Swift Homomorphic Encryption packgae versions to required Swift and Xcode versions:
+The following table maps Swift Homomorphic Encryption package versions to required Swift and Xcode versions:
 
 Package version | Swift version | Xcode version
 ----------------|---------------|-----------------------------------------
-1.0.x           | >= Swift 5.10 | >= Xcode 15.3
-main            | >= Swift 6.0  | >= Xcode 16.1
+1.1.x           | >= Swift 6.0  | >= Xcode 16.0
 
 ### Source Stability
 Swift Homomorphic Encryption follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html). Source breaking changes to the public API can only land in a new major version, with the following exception:

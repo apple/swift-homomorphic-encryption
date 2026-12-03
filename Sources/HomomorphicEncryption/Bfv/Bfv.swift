@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -293,6 +293,9 @@ public enum Bfv<T: ScalarType>: HeScheme {
                 }
             }
         }
+        // `result` is typically a copy of an input ciphertext, whose seed may generate the input's
+        // last polynomial. Every polynomial is overwritten here, so that seed no longer applies.
+        result.clearSeed()
     }
 
     @inlinable

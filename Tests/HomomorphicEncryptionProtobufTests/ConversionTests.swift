@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -30,7 +30,32 @@ struct ConversionTests {
         #expect(try bfvUInt64.native() is Bfv<UInt64>.Type)
 
         #expect(throws: (any Error).self) { try Apple_SwiftHomomorphicEncryption_V1_HeScheme.bgv.native() }
+        #expect(throws: (any Error).self) { try Apple_SwiftHomomorphicEncryption_V1_HeScheme.unspecified.native() }
         #expect(throws: (any Error).self) { try NoOpScheme.proto() }
+    }
+
+    @Test
+    func validateScheme() throws {
+        let context: Context<Bfv<UInt64>> = try TestUtils.getTestContext()
+        var parametersProto = try context.encryptionParameters.proto()
+        #expect(parametersProto.heScheme == .bfv)
+        try parametersProto.validate(scheme: parametersProto.heScheme, schemeType: Bfv<UInt32>.self)
+        try parametersProto.validate(scheme: parametersProto.heScheme, schemeType: Bfv<UInt64>.self)
+        #expect(throws: (any Error).self) {
+            try parametersProto.validate(scheme: .bgv, schemeType: Bfv<UInt64>.self)
+        }
+
+        // An unset `he_scheme`, e.g. from a default-initialized or stripped message, must not validate
+        // against an arbitrary compile-time scheme.
+        parametersProto.heScheme = .unspecified
+        #expect(throws: (any Error).self) {
+            try parametersProto.validate(scheme: parametersProto.heScheme, schemeType: Bfv<UInt64>.self)
+        }
+        let defaultProto = Apple_SwiftHomomorphicEncryption_V1_EncryptionParameters()
+        #expect(defaultProto.heScheme == .unspecified)
+        #expect(throws: (any Error).self) {
+            try defaultProto.validate(scheme: defaultProto.heScheme, schemeType: NoOpScheme.self)
+        }
     }
 
     @Test
@@ -250,6 +275,90 @@ struct ConversionTests {
         try runTest(NoOpScheme.self)
         try runTest(Bfv<UInt32>.self)
         try runTest(Bfv<UInt64>.self)
+    }
+
+    /// A key missing its Galois or relinearization part must round-trip without gaining an empty one.
+    @Test
+    func partialEvaluationKey() throws {
+        func runTest<Scheme: HeScheme>(_: Scheme.Type) throws {
+            let context: Context<Scheme> = try TestUtils.getTestContext()
+            let secretKey = try context.generateSecretKey()
+            for config in [
+                EvaluationKeyConfig(galoisElements: [3, 5, 7]),
+                EvaluationKeyConfig(hasRelinearizationKey: true),
+            ] {
+                let evaluationKey = try context.generateEvaluationKey(config: config, using: secretKey)
+                let proto = evaluationKey.serialize().proto()
+                let deserialized: EvaluationKey<Scheme> = try proto.native(context: context)
+                #expect(deserialized == evaluationKey)
+                // `config.galoisElements` follows dictionary order, so compare it as a set.
+                #expect(Set(deserialized.config.galoisElements) == Set(config.galoisElements))
+                #expect(deserialized.config.hasRelinearizationKey == config.hasRelinearizationKey)
+            }
+        }
+
+        try runTest(Bfv<UInt32>.self)
+        try runTest(Bfv<UInt64>.self)
+    }
+
+    /// A key part that is present but has no ciphertexts must be rejected rather than trapping inside
+    /// key switching.
+    @Test
+    func evaluationKeyWithEmptyKeySwitchKeyThrows() throws {
+        func runTest<Scheme: HeScheme>(_: Scheme.Type) throws {
+            let context: Context<Scheme> = try TestUtils.getTestContext()
+            let expectedCount = context.ciphertextContext.moduli.count
+
+            let emptyGaloisKey = Apple_SwiftHomomorphicEncryption_V1_SerializedEvaluationKey.with { key in
+                key.galoisKey.keySwitchKeys[3] = .init()
+            }
+            #expect(throws: HeError.incompatibleCiphertextCount(0, expected: expectedCount)) {
+                let _: EvaluationKey<Scheme> = try emptyGaloisKey.native(context: context)
+            }
+
+            let emptyRelinearizationKey = Apple_SwiftHomomorphicEncryption_V1_SerializedEvaluationKey.with { key in
+                key.relinKey = .init()
+            }
+            #expect(emptyRelinearizationKey.hasRelinKey)
+            #expect(throws: HeError.incompatibleCiphertextCount(0, expected: expectedCount)) {
+                let _: EvaluationKey<Scheme> = try emptyRelinearizationKey.native(context: context)
+            }
+        }
+
+        try runTest(Bfv<UInt32>.self)
+        try runTest(Bfv<UInt64>.self)
+    }
+
+    /// A correction factor that does not fit in the scalar type must throw rather than trap while converting.
+    @Test
+    func ciphertextRejectsOutOfRangeCorrectionFactor() {
+        let correctionFactor = UInt64(UInt32.max) + 1
+        let proto = Apple_SwiftHomomorphicEncryption_V1_SerializedCiphertext.with { ciphertext in
+            ciphertext.full = .with { full in
+                full.correctionFactor = correctionFactor
+            }
+        }
+        let expectedError = HeError.invalidCorrectionFactor(
+            "Correction factor \(correctionFactor) exceeds \(UInt32.max)")
+        #expect(throws: expectedError) {
+            let _: SerializedCiphertext<UInt32> = try proto.native()
+        }
+        // The same value fits in `UInt64`, so it converts there.
+        #expect(throws: Never.self) {
+            let _: SerializedCiphertext<UInt64> = try proto.native()
+        }
+    }
+
+    /// A Galois element that does not fit in an `Int` must throw rather than trap while converting.
+    @Test
+    func galoisKeyRejectsOutOfRangeElement() {
+        let element = UInt64(Int.max) + 1
+        let proto = Apple_SwiftHomomorphicEncryption_V1_SerializedGaloisKey.with { galoisKey in
+            galoisKey.keySwitchKeys[element] = .init()
+        }
+        #expect(throws: HeError.invalidGaloisElement(Int(truncatingIfNeeded: element))) {
+            let _: SerializedGaloisKey<UInt32> = try proto.native()
+        }
     }
 }
 

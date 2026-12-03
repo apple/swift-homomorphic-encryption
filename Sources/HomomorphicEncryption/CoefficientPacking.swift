@@ -1,4 +1,4 @@
-// Copyright 2024 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -71,12 +71,23 @@ extension CoefficientPacking {
     }
 
     ///  Converts an sequence of bytes into coefficients, unused bits in the last coefficient will be set to zero.
+    ///
+    /// When `modulus` is not `nil`, the coefficients are checked against it in a separate pass once unpacking is
+    /// complete. The check accumulates without branching, and is only inspected after the pass, so the running time
+    /// does not reveal where (or whether) an out-of-range coefficient occurs.
+    ///
+    /// Requires `bitsPerCoeff < T.bitWidth` and `modulus < 2^(T.bitWidth - 1)` when `modulus` is not `nil`, so that
+    /// the borrow out of `coeff - modulus` decides `coeff >= modulus`.
+    /// - Throws: ``HeError/serializedCoefficientOutOfRange(modulus:)`` if `modulus` is not `nil` and any coefficient is
+    /// not less than `modulus`; ``HeError/invalidCoefficientPacking(bitsPerCoeff:skipLSBs:)`` or
+    /// ``HeError/invalidModulus(_:)`` if `modulus` is not `nil` and the above requirements do not hold.
     @inlinable
     static func bytesToCoefficientsInplace<C, T, B>(
         bytes: B,
         coeffs coeffsCollection: inout C,
         bitsPerCoeff: Int,
-        skipLSBs: Int = 0) throws
+        skipLSBs: Int = 0,
+        modulus: T? = nil) throws
         where T: ScalarType,
         B: Collection, B.Element == UInt8, B.Index == Int,
         C: MutableCollection, C.Element == T, C.Index == Int
@@ -85,8 +96,18 @@ extension CoefficientPacking {
         precondition(T.bitWidth <= BufferType.bitWidth)
         try validate(bitsPerCoeff: bitsPerCoeff, skipLSBs: skipLSBs)
         let serializedBitCount = bitsPerCoeff - skipLSBs
-
-        let foundContiguousBuffer: ()? = coeffsCollection.withContiguousMutableStorageIfAvailable { coeffs in
+        if let modulus {
+            // The check below requires both operands to be below `2^(T.bitWidth - 1)`; unpacked coefficients are in
+            // `[0, 2^bitsPerCoeff)`.
+            guard bitsPerCoeff < T.bitWidth else {
+                throw HeError.invalidCoefficientPacking(bitsPerCoeff: bitsPerCoeff, skipLSBs: skipLSBs)
+            }
+            guard modulus < T(1) &<< (T.bitWidth &- 1) else {
+                throw HeError.invalidModulus(Int64(clamping: modulus))
+            }
+        }
+        // `nil` if the storage is not contiguous; `.some(nil)` if there is no `modulus` to check against.
+        let checked: T?? = coeffsCollection.withContiguousMutableStorageIfAvailable { coeffs in
             var coeffIndex = 0
             var unusedBitCount = 0
             var unusedBits: BufferType = 0
@@ -132,10 +153,57 @@ extension CoefficientPacking {
                 coeffIndex &+= 1
             }
             precondition(coeffIndex == coeffs.count)
+            // Check the coefficients in a separate pass, over the contiguous buffer rather than the generic
+            // collection, which is not always specialized and then allocates per element.
+            return modulus.map { modulus in inRangeAccumulator(UnsafeBufferPointer(coeffs), modulus: modulus) }
         }
-        guard foundContiguousBuffer != nil else {
+        guard let checked else {
             throw HeError.serializationBufferNotContiguous
         }
+        guard let modulus, let inRange = checked else {
+            return
+        }
+        // In range iff the borrow bit survived every `and`.
+        guard inRange &>> (T.bitWidth &- 1) == 1 else {
+            throw HeError.serializedCoefficientOutOfRange(modulus: Int64(modulus))
+        }
+    }
+
+    /// Accumulates, without branching, whether every coefficient is less than `modulus`.
+    ///
+    /// `coeff &- modulus` borrows, hence has its most significant bit set, exactly when `coeff < modulus`. So
+    /// `and`-accumulating the differences keeps that bit set only if every coefficient is in range, at two instructions
+    /// per coefficient rather than the ~10 of `constantTimeGreaterThanOrEqual`.
+    /// - Parameters:
+    ///   - coeffs: Coefficients, each below `2^(T.bitWidth - 1)`.
+    ///   - modulus: Modulus, below `2^(T.bitWidth - 1)`.
+    /// - Returns: A value whose most significant bit is set if and only if every coefficient is less than `modulus`.
+    @inlinable
+    static func inRangeAccumulator<T: FixedWidthInteger>(_ coeffs: UnsafeBufferPointer<T>, modulus: T) -> T {
+        // Callers are often unspecialized generic code, where the arithmetic below goes through witness tables at
+        // several nanoseconds per coefficient. Dispatch the common scalar types to concretely typed loops instead.
+        if T.self == UInt32.self {
+            let inRange = coeffs.withMemoryRebound(to: UInt32.self) { coeffs in
+                accumulateInRange(coeffs, modulus: UInt32(truncatingIfNeeded: modulus))
+            }
+            return T(truncatingIfNeeded: inRange)
+        }
+        if T.self == UInt64.self {
+            let inRange = coeffs.withMemoryRebound(to: UInt64.self) { coeffs in
+                accumulateInRange(coeffs, modulus: UInt64(truncatingIfNeeded: modulus))
+            }
+            return T(truncatingIfNeeded: inRange)
+        }
+        return accumulateInRange(coeffs, modulus: modulus)
+    }
+
+    @inlinable
+    static func accumulateInRange<T: FixedWidthInteger>(_ coeffs: UnsafeBufferPointer<T>, modulus: T) -> T {
+        var inRange: T = .max
+        for coeff in coeffs {
+            inRange &= coeff &- modulus
+        }
+        return inRange
     }
 
     @inlinable

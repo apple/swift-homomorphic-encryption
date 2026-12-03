@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -82,6 +82,31 @@ struct HeAPITests {
                     sourceLocation: sourceLocation)
             }
         }
+    }
+
+    /// `description` must not reveal polynomial coefficients, which `debugDescription` includes, and both must be
+    /// well-formed.
+    @Test
+    func descriptions() throws {
+        func isBalanced(_ string: String) -> Bool {
+            string.count { $0 == "(" } == string.count { $0 == ")" }
+        }
+
+        let context: Context<Bfv<UInt64>> = try TestUtils.getTestContext()
+        let values = TestUtils.getRandomPlaintextData(count: context.degree, in: 0..<context.plaintextModulus)
+        let plaintext: Bfv<UInt64>.CoeffPlaintext = try context.encode(values: values, format: .coefficient)
+        let secretKey = try context.generateSecretKey()
+        let ciphertext = try plaintext.encrypt(using: secretKey)
+
+        let redacted: [any CustomStringConvertible & CustomDebugStringConvertible] = [plaintext, ciphertext, secretKey]
+        for value in redacted {
+            #expect(isBalanced(value.description), "\(value.description)")
+            #expect(isBalanced(value.debugDescription))
+            #expect(!value.description.contains("data: ["), "\(value.description)")
+            #expect(value.debugDescription.contains("data: ["))
+        }
+        #expect(isBalanced(context.encryptionParameters.description), "\(context.encryptionParameters.description)")
+        #expect(isBalanced(context.description), "\(context.description)")
     }
 
     @Test

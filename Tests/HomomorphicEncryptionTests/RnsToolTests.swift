@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -47,7 +47,7 @@ struct RnsToolTests {
                 let input = PolyRq<T, Coeff>(
                     context: inputContext,
                     data: inputData.transposed())
-                let output = try rnsTool.scaleAndRound(poly: input, scalingFactor: 1)
+                let output = try rnsTool.scaleAndRound(secretPoly: input, scalingFactor: 1)
                 #expect(output.data.data == ms)
             }
         }

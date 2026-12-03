@@ -1,4 +1,4 @@
-// Copyright 2024 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -33,6 +33,9 @@ extension PolyRq {
         var offset = buffer.startIndex
         for (rnsIndex, modulus) in moduli.enumerated() {
             let bitsPerCoeff = modulus.ceilLog2
+            // Validate before computing `byteCount`: a `skipLSBs >= bitsPerCoeff` yields a negative `byteCount`,
+            // which passes the bounds check below and traps when used as a slice upper bound.
+            try CoefficientPacking.validate(bitsPerCoeff: bitsPerCoeff, skipLSBs: skipLSBs)
             let byteCount = CoefficientPacking.coefficientsToBytesByteCount(
                 coeffCount: degree,
                 bitsPerCoeff: bitsPerCoeff,
@@ -52,13 +55,20 @@ extension PolyRq {
             }
 
             let bytes = buffer[offset..<(offset &+ byteCount)]
+            // `bytesToCoefficientsInplace` is purely structural bit-unpacking, so it yields values in
+            // `[0, 2^bitsPerCoeff)`. Since `modulus` is not a power of two, that range strictly contains
+            // `[modulus, 2^bitsPerCoeff)`, whose values violate the `< modulus` precondition of the modular
+            // arithmetic operations, so validate against `modulus` while unpacking.
             try CoefficientPacking.bytesToCoefficientsInplace(
                 bytes: bytes,
                 coeffs: &data.data[polyIndices(rnsIndex: rnsIndex)],
                 bitsPerCoeff: bitsPerCoeff,
-                skipLSBs: skipLSBs)
+                skipLSBs: skipLSBs,
+                modulus: modulus)
+
             offset &+= byteCount
         }
+        assert(hasValidData())
     }
 
     @inlinable
@@ -88,6 +98,17 @@ extension PolyRq {
 }
 
 extension PolyContext {
+    /// Checks `skipLSBs` is a valid number of least-significant bits to omit from serialization of every coefficient
+    /// of a polynomial in this context.
+    /// - Parameter skipLSBs: How many least-significant bits from each coefficient are omitted from serialization.
+    /// - Throws: ``HeError/invalidCoefficientPacking(bitsPerCoeff:skipLSBs:)`` upon invalid `skipLSBs`.
+    @inlinable
+    package func validate(skipLSBs: Int) throws {
+        for modulus in moduli {
+            try CoefficientPacking.validate(bitsPerCoeff: modulus.ceilLog2, skipLSBs: skipLSBs)
+        }
+    }
+
     @inlinable
     package func serializationByteCount(skipLSBs: Int = 0) -> Int {
         moduli.map { modulus in

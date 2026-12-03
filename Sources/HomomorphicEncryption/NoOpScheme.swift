@@ -41,7 +41,7 @@ public enum NoOpScheme: HeScheme {
         let galoisKeys = [Int: KeySwitchKey<NoOpScheme>](
             config.galoisElements
                 .map { g in (g, keySwitchKey) }) { first, _ in first }
-        return EvaluationKey(
+        return try EvaluationKey(
             galoisKey: GaloisKey(keys: galoisKeys),
             relinearizationKey: RelinearizationKey(keySwitchKey: keySwitchKey))
     }

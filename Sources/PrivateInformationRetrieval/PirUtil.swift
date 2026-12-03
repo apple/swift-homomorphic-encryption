@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -20,6 +20,48 @@ package enum PirUtil<Scheme: HeScheme> {
     @usableFromInline package typealias CanonicalCiphertext = Scheme.CanonicalCiphertext
     typealias CoeffCiphertext = Scheme.CoeffCiphertext
     typealias EvalCiphertext = Scheme.EvalCiphertext
+
+    /// Selects the Galois element for one step of query expansion.
+    ///
+    /// The step needs the automorphism `x -> x^{targetElement}` with
+    /// `targetElement = 2^{log2(degree) - logStep + 1} + 1`. The largest available element no greater than
+    /// `targetElement` is applied repeatedly to reach it.
+    /// - Parameters:
+    ///   - galoisElements: Galois elements available in the evaluation key.
+    ///   - degree: Polynomial degree; must be a power of two.
+    ///   - logStep: Expansion step, in `1...log2(degree)`.
+    /// - Returns: The Galois element, and how many times to apply it to reach `targetElement`.
+    /// - Throws: `HeError.missingGaloisKey` if no usable element exists, or `HeError.invalidGaloisElement` if
+    ///   repeatedly applying the selected element does not reach `targetElement`.
+    /// - Warning: Runtime depends on the Galois elements, which are public evaluation key configuration. Do not
+    ///   use this with secret inputs.
+    @inlinable
+    package static func expansionGaloisElement(
+        from galoisElements: [Int],
+        degree: Int,
+        logStep: Int) throws -> (galoisElement: Int, applyGaloisCount: Int)
+    {
+        let targetElement = 1 << (degree.log2 - logStep + 1) + 1
+        // `galoisElements` may come from an untrusted evaluation key, so skip invalid elements rather
+        // than trapping on them below.
+        guard let galoisElement = galoisElements.filter({ element in
+            element.isValidGaloisElement(for: degree) && element <= targetElement }).max()
+        else {
+            throw HeError.missingGaloisKey
+        }
+        // Applying the automorphism `2^squaringCount` times raises `galoisElement` to that power, which
+        // is `squaringCount` repeated squarings. Reducing mod `2 * degree`, a power of two, is a mask,
+        // and wrapping multiplication is exact under it because `2 * degree` divides `2^Int.bitWidth`.
+        let squaringCount = (targetElement - 1).log2 - (galoisElement - 1).log2
+        let mask = 2 * degree - 1
+        let currentElement = (0..<squaringCount).reduce(galoisElement) { element, _ in
+            (element &* element) & mask
+        }
+        guard currentElement == targetElement else {
+            throw HeError.invalidGaloisElement(galoisElement)
+        }
+        return (galoisElement, 1 << squaringCount)
+    }
 
     /// Convert one encrypted polynomial `c` to two encrypted polynomials, `p` and `q`.
     ///
@@ -45,23 +87,15 @@ package enum PirUtil<Scheme: HeScheme> {
         let degree = ciphertext.degree
         precondition(logStep <= degree.log2)
         let shiftingPower = 1 << (logStep - 1)
-
-        let targetElement = 1 << (degree.log2 - logStep + 1) + 1
         var c1 = ciphertext
 
-        guard let galoisElement = evaluationKey.config.galoisElements.filter({ element in
-            element <= targetElement }).max()
-        else {
-            throw HeError.missingGaloisKey
-        }
-        let applyGaloisCount = 1 << ((targetElement - 1).log2 - (galoisElement - 1).log2)
-        var currElement = 1
+        let (galoisElement, applyGaloisCount) = try expansionGaloisElement(
+            from: evaluationKey.config.galoisElements,
+            degree: degree,
+            logStep: logStep)
         for _ in 0..<applyGaloisCount {
             try c1.applyGalois(element: galoisElement, using: evaluationKey)
-            currElement *= galoisElement
-            currElement %= (2 * degree)
         }
-        precondition(currElement == targetElement)
 
         var difference = try (ciphertext - c1).convertToCoeffFormat()
         try difference.multiplyInversePowerOfX(power: shiftingPower)
@@ -123,8 +157,22 @@ package enum PirUtil<Scheme: HeScheme> {
         outputCount: Int,
         using evaluationKey: EvaluationKey<Scheme>) throws -> [CanonicalCiphertext]
     {
-        precondition((ciphertexts.count - 1) * ciphertexts[0].degree < outputCount)
-        precondition(ciphertexts.count * ciphertexts[0].degree >= outputCount)
+        // The ciphertexts may be deserialized from an untrusted query, so validate their count
+        // against `outputCount` by throwing rather than trapping.
+        if ciphertexts.isEmpty, outputCount == 0 {
+            return []
+        }
+        guard let degree = ciphertexts.first?.degree else {
+            throw PirError.validationError(
+                "Expanding to \(outputCount) ciphertexts requires a non-empty input")
+        }
+        guard (ciphertexts.count - 1) * degree < outputCount, ciphertexts.count * degree >= outputCount else {
+            let expected = outputCount.dividingCeil(degree, variableTime: true)
+            throw PirError.validationError("""
+                Expanding to \(outputCount) ciphertexts requires \(expected) input ciphertexts \
+                of degree \(degree), got \(ciphertexts.count)
+                """)
+        }
         var remainingOutputs = outputCount
         return try ciphertexts.flatMap { ciphertext in
             let outputToGenerate = min(remainingOutputs, ciphertext.degree)

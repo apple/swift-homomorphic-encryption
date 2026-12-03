@@ -1,4 +1,4 @@
-// Copyright 2024 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -57,6 +57,7 @@ extension PolyRq {
         let chunkCount = min(degree, 1024)
         let uint128ByteCount = MemoryLayout<UInt128>.size
         var randomBytes: [UInt8] = .init(repeating: 0, count: chunkCount * uint128ByteCount)
+        defer { randomBytes.zeroize() }
         // We can sample directly in Coeff or Eval domain
         for (rnsIndex, reduceModulus) in context.reduceModuliUInt64.enumerated() {
             for coeffIndex in stride(from: 0, to: degree, by: chunkCount) {
@@ -130,7 +131,10 @@ extension PolyRq {
         let variance = standardDeviation * standardDeviation
         let k = Int((2 * variance).rounded(.up))
         let numberOfUint64sPerTrial = 2 * k.dividingCeil(UInt64.bitWidth, variableTime: true)
+        // `trialBits` holds RNG samples that derive the (secret) error coefficients;
+        // erase it on every exit path.
         var trialBits = [UInt64](repeating: 0, count: numberOfUint64sPerTrial)
+        defer { trialBits.zeroize() }
 
         let half = numberOfUint64sPerTrial >> 1
         let mask = if !k.isMultiple(of: UInt64.bitWidth) {

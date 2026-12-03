@@ -1,4 +1,4 @@
-// Copyright 2024 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -13,8 +13,10 @@
 // limitations under the License.
 
 /// Wrapper for random number generator that adds a buffer.
+///
+/// The wrapped generator may be `~Copyable`; ``BufferedRng`` takes sole ownership of it.
 @usableFromInline
-package final class BufferedRng<R: PseudoRandomNumberGenerator> {
+package final class BufferedRng<R: NoncopyableRandomNumberGenerator & ~Copyable> {
     /// Random number generator.
     @usableFromInline var rng: R
     /// Offset into ``buffer``, pointing to the next unused random byte.
@@ -28,21 +30,29 @@ package final class BufferedRng<R: PseudoRandomNumberGenerator> {
 
     /// Initializes a ``BufferedRng``.
     /// - Parameters:
-    ///   - rng: Random number generator.
+    ///   - rng: Random number generator. Ownership transfers to the ``BufferedRng``.
     ///   - bufferCount: Number of bytes in the buffer.
     @inlinable
-    init(rng: R, bufferCount: Int) {
+    init(rng: consuming R, bufferCount: Int) {
         self.rng = rng
         self.offset = bufferCount
         self.buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: bufferCount, alignment: 16)
     }
 
     deinit {
+        // Erase any buffered random bytes before returning the allocation.
+        if let baseAddress = buffer.baseAddress {
+            HomomorphicEncryption.zeroize(baseAddress, buffer.count)
+        }
         buffer.deallocate()
     }
 }
 
-extension BufferedRng: PseudoRandomNumberGenerator {
+/// Conformance for both copyable and non-copyable wrapped generators.
+///
+/// The `where R: ~Copyable` is load-bearing: without it the conformance is inferred as a
+/// conditional conformance requiring `R: Copyable`, which defeats the whole point.
+extension BufferedRng: PseudoRandomNumberGenerator where R: ~Copyable {
     /// Fills a buffer with random values.
     /// - Parameter bufferPointer: Buffer to fill.
     @inlinable

@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
 import Foundation
 import HomomorphicEncryption
 @testable import PIRProcessDatabase
-import PrivateInformationRetrieval
+@testable import PrivateInformationRetrieval
 import Testing
 
 @Suite
@@ -57,6 +57,38 @@ struct ProcessDatabaseTests {
             let configData = try #require(configString.data(using: .utf8))
             #expect(throws: Never.self) {
                 try JSONDecoder().decode(PIRProcessDatabase.Arguments.self, from: configData)
+            }
+        }
+    }
+
+    @Test
+    func symmetricPirMaxSerializedBucketSize() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+        let keyFile = tempDir.appendingPathComponent("test_symmetric_pir_key_\(UUID().uuidString).txt").path
+        defer {
+            try? FileManager.default.removeItem(atPath: keyFile)
+        }
+        let arguments = Arguments(
+            inputDatabase: "input.txtpb",
+            outputDatabase: "output-SHARD_ID.bin",
+            outputPirParameters: "params-SHARD_ID.txtpb",
+            rlweParameters: .n_4096_logq_27_28_28_logt_5,
+            outputEvaluationKeyConfig: nil,
+            symmetricPirArguments: SymmetricPirArguments(
+                databaseEncryptionKeyFilePath: nil,
+                configType: nil,
+                outputDatabaseEncryptionKeyFilePath: keyFile))
+
+        // With 2048 bytes per plaintext, the encryption tag makes values of 998...1012 and 2022...2037 bytes
+        // outgrow a bucket sized for the unencrypted value. Test both ends of each range and their neighbors.
+        for valueSize in [997, 998, 1012, 1013, 2021, 2022, 2037, 2038] {
+            let rows = [KeywordValuePair(keyword: [1, 2, 3], value: [UInt8](repeating: 0, count: valueSize))]
+            let resolved = try arguments.resolve(for: rows, scheme: Bfv<UInt64>.self)
+            let encryptedRows = try KeywordDatabase.symmetricPIRProcess(
+                database: rows,
+                config: #require(resolved.symmetricPirConfig))
+            #expect(throws: Never.self, "value size \(valueSize)") {
+                try CuckooTable(config: resolved.cuckooTableConfig, database: encryptedRows)
             }
         }
     }

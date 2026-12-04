@@ -41,7 +41,6 @@ jobs:
             basename=$(basename "$filename" .swift)
             swift run -Xlinker -rpath -Xlinker $DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/Library/Frameworks/ --configuration release ${basename}
         done
-      linux_swift_versions: '["6.0", "6.1", "6.2", "6.3"]'
       linux_env_vars: SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_BENCHMARKING=1
       linux_pre_build_command: "apt-get update && apt-get install -y libjemalloc-dev"
       linux_build_command: >

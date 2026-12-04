@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -28,7 +28,9 @@ public enum MulPir<Scheme: HeScheme>: IndexPirProtocol {
     public typealias Response = PrivateInformationRetrieval.Response<Scheme>
     @usableFromInline typealias CanonicalCiphertext = Scheme.CanonicalCiphertext
 
-    public static var algorithm: PirAlgorithm { .mulPir }
+    public static var algorithm: PirAlgorithm {
+        .mulPir
+    }
 
     public static func generateParameter(config: IndexPirConfig, with context: Context<Scheme>) -> IndexPirParameter {
         let entrySizeInBytes = config.entrySizeInBytes
@@ -125,7 +127,9 @@ public final class MulPirClient<Scheme: HeScheme>: IndexPirClient {
         parameter.evaluationKeyConfig
     }
 
-    @usableFromInline var entrySizeInBytes: Int { parameter.entrySizeInBytes }
+    @usableFromInline var entrySizeInBytes: Int {
+        parameter.entrySizeInBytes
+    }
 
     @usableFromInline var entryChunksPerPlaintext: Int {
         if context.bytesPerPlaintext >= entrySizeInBytes {
@@ -292,7 +296,9 @@ public final class MulPirServer<Scheme: HeScheme>: IndexPirServer {
     /// Processed databases.
     public let databases: [Database]
 
-    @usableFromInline var entrySizeInBytes: Int { parameter.entrySizeInBytes }
+    @usableFromInline var entrySizeInBytes: Int {
+        parameter.entrySizeInBytes
+    }
 
     @usableFromInline var chunkCount: Int {
         Self.chunkCount(parameter: parameter, context: context)
@@ -335,13 +341,15 @@ public final class MulPirServer<Scheme: HeScheme>: IndexPirServer {
 
 extension MulPirServer {
     @inlinable
-    func computeResponseForOneChunk<ExpandedQueries, DataChunk>(expandedDim0Query: [Ciphertext<Scheme, Eval>],
-                                                                expandedRemainingQuery: ExpandedQueries,
-                                                                dataChunk: DataChunk,
-                                                                using evaluationKey: EvaluationKey<Scheme>) throws
+    func computeResponseForOneChunk<
+        ExpandedQueries: Collection<CanonicalCiphertext>,
+        DataChunk: Collection<Plaintext<Scheme, Eval>?>
+    >(expandedDim0Query: [Ciphertext<Scheme, Eval>],
+      expandedRemainingQuery: ExpandedQueries,
+      dataChunk: DataChunk,
+      using evaluationKey: EvaluationKey<Scheme>) throws
         -> Ciphertext<Scheme, Coeff>
-        where ExpandedQueries: Collection<CanonicalCiphertext>, DataChunk: Collection<Plaintext<Scheme, Eval>?>,
-        ExpandedQueries.Index == Int, DataChunk.Index == Int
+        where ExpandedQueries.Index == Int, DataChunk.Index == Int
     {
         let databaseColumnsCount = perChunkPlaintextCount / parameter.dimensions[0]
         precondition(databaseColumnsCount == 1 || databaseColumnsCount == expandedRemainingQuery.count)
@@ -381,9 +389,34 @@ extension MulPirServer {
         guard databases.count == 1 || databases.count >= query.indicesCount else {
             throw PirError.invalidBatchSize(queryCount: query.indicesCount, databaseCount: databases.count)
         }
+        // `query` may be deserialized from an untrusted request, so validate its shape before
+        // deriving sizes from it.
+        guard query.indicesCount >= 1 else {
+            throw PirError.validationError("Query must have at least one index, got \(query.indicesCount)")
+        }
+        // Each index costs a full pass over the database, so cap the count at `batchSize`, else a client could
+        // make one request with a single database cost arbitrarily many passes.
+        guard query.indicesCount <= parameter.batchSize else {
+            throw PirError.validationError(
+                "Query has \(query.indicesCount) indices, expected at most batchSize \(parameter.batchSize)")
+        }
+        // The client generates the evaluation key, so check it covers every key the expansion and the
+        // multiplications use. A key may hold more, e.g. the union of several shards' configurations.
+        guard evaluationKey.config.contains(parameter.evaluationKeyConfig) else {
+            throw PirError.validationError("""
+                Evaluation key config \(evaluationKey.config) does not contain \(parameter.evaluationKeyConfig)
+                """)
+        }
+        let (outputCount, overflow) = parameter.expandedQueryCount.multipliedReportingOverflow(by: query.indicesCount)
+        guard !overflow else {
+            throw PirError.validationError("""
+                Query with \(query.indicesCount) indices expands past the representable ciphertext \
+                count for \(parameter.expandedQueryCount) ciphertexts per index
+                """)
+        }
         let expandedQueries = try PirUtil.expandCiphertexts(
             query.ciphertexts,
-            outputCount: parameter.expandedQueryCount * query.indicesCount,
+            outputCount: outputCount,
             using: evaluationKey)
 
         // Note that `parameter.expandedQueryCount` is the sum of all dimension sizes. We process the expanded
@@ -427,7 +460,7 @@ extension MulPirServer {
             throw PirError
                 .invalidDatabaseEntryCount(entryCount: database.count, expected: parameter.entryCount)
         }
-        let maximumElementSize = database.map(\.count).max() ?? 0
+        let maximumElementSize = database.reduce(0) { max($0, $1.count) }
         guard maximumElementSize <= parameter.entrySizeInBytes else {
             throw PirError
                 .invalidDatabaseEntrySize(maximumEntrySize: maximumElementSize, expected: parameter.entrySizeInBytes)
@@ -491,27 +524,34 @@ extension MulPirServer {
         using parameter: IndexPirParameter) throws -> Database
     {
         assert(database.count == parameter.entryCount)
-        let flatDatabase: [UInt8] = database.flatMap { entry in
-            var entry = entry
-            let pad = parameter.entrySizeInBytes - entry.count
-            entry.append(contentsOf: repeatElement(0, count: pad))
-            return entry
-        }
-        let entriesPerPlaintext = context.bytesPerPlaintext / parameter.entrySizeInBytes
-        let bytesPerPlaintext = entriesPerPlaintext * parameter.entrySizeInBytes
-        var plaintexts: [Plaintext<Scheme, Eval>?] = try stride(from: 0, to: flatDatabase.count, by: bytesPerPlaintext)
-            .map { startIndex in
-                let endIndex = min(startIndex + bytesPerPlaintext, flatDatabase.count)
-                let values = Array(flatDatabase[startIndex..<endIndex])
-                let plaintextCoefficients: [Scheme.Scalar] = try CoefficientPacking.bytesToCoefficients(
-                    bytes: values,
-                    bitsPerCoeff: context.plaintextModulus.log2,
-                    decode: false)
-                if plaintextCoefficients.allSatisfy({ $0 == 0 }) {
-                    return nil
-                }
-                return try context.encode(values: plaintextCoefficients, format: .coefficient)
+        let entrySize = parameter.entrySizeInBytes
+        var flatDatabase: [UInt8] = []
+        flatDatabase.reserveCapacity(database.count * entrySize)
+        for entry in database {
+            flatDatabase.append(contentsOf: entry)
+            let pad = entrySize - entry.count
+            if pad > 0 {
+                flatDatabase.append(contentsOf: repeatElement(0, count: pad))
             }
+        }
+        let entriesPerPlaintext = context.bytesPerPlaintext / entrySize
+        let bytesPerPlaintext = entriesPerPlaintext * entrySize
+        let plaintextCount = flatDatabase.count.dividingCeil(bytesPerPlaintext, variableTime: true)
+        var plaintexts: [Plaintext<Scheme, Eval>?] = []
+        plaintexts.reserveCapacity(plaintextCount)
+        for startIndex in stride(from: 0, to: flatDatabase.count, by: bytesPerPlaintext) {
+            let endIndex = min(startIndex + bytesPerPlaintext, flatDatabase.count)
+            let plaintextCoefficients: [Scheme.Scalar] = try CoefficientPacking.bytesToCoefficients(
+                bytes: Array(flatDatabase[startIndex..<endIndex]),
+                bitsPerCoeff: context.plaintextModulus.log2,
+                decode: false)
+            if plaintextCoefficients.allSatisfy({ $0 == 0 }) {
+                plaintexts.append(nil)
+            } else {
+                try plaintexts.append(context.encode(values: plaintextCoefficients, format: .coefficient))
+            }
+        }
+
         let perChunkPlaintextCount = IndexPir.computePerChunkPlaintextCount(for: parameter)
         while plaintexts.count < perChunkPlaintextCount {
             plaintexts.append(nil)

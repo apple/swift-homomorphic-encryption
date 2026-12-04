@@ -1,4 +1,4 @@
-// Copyright 2024 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -88,3 +88,16 @@ extension RandomNumberGenerator {
 }
 
 extension SystemRandomNumberGenerator: PseudoRandomNumberGenerator {}
+
+/// Protocol for a random number generator that may be `~Copyable`.
+///
+/// Unlike ``PseudoRandomNumberGenerator``, this protocol does not require `Copyable`, so a generator whose entire
+/// working state is stored inline can be declared `~Copyable` to make the compiler reject state forks. See
+/// `NistCtrDrbg`. ``BufferedRng`` wraps such a generator, taking sole ownership of it, and itself conforms to
+/// ``PseudoRandomNumberGenerator``.
+@usableFromInline
+package protocol NoncopyableRandomNumberGenerator: ~Copyable {
+    /// Fills a buffer with random values.
+    /// - Parameter bufferPointer: Buffer to fill.
+    mutating func fill(_ bufferPointer: UnsafeMutableRawBufferPointer)
+}

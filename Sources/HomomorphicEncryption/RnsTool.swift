@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -269,11 +269,15 @@ package struct RnsTool<T: ScalarType>: Sendable {
     /// - seealso: Algorithm 2 from <https://eprint.iacr.org/2016/510.pdf>.
     /// - Throws: Error upon failure to compute the scaling and rounding.
     @inlinable
-    func scaleAndRound(poly: PolyRq<T, Coeff>, scalingFactor: T) throws -> PolyRq<T, Coeff> {
-        var poly = poly
+    func scaleAndRound(secretPoly: PolyRq<T, Coeff>, scalingFactor: T) throws -> PolyRq<T, Coeff> {
+        // `poly` and `polyModGammaT` hold scaled/converted forms of `Delta*m + e`; erase
+        // them on every exit path.
+        var poly = secretPoly
+        defer { poly.zeroize() }
         poly *= prodGammaTModQ
 
         var polyModGammaT = try rnsConvertQToTGamma.convertApproximate(poly: poly)
+        defer { polyModGammaT.zeroize() }
         polyModGammaT *= negInverseQModTGamma
 
         let correctionFactor = T.rnsCorrectionFactor
@@ -474,9 +478,11 @@ package struct RnsTool<T: ScalarType>: Sendable {
         try rnsConvertQToBSk.crtCompose(poly: poly)
     }
 
-    /// Returns an upper bound on the maximum value during a `crtCompose` call.
+    /// Returns the minimum bit width of an unsigned integer type able to hold every intermediate value during a
+    /// `crtCompose` call.
     @inlinable
-    package func crtComposeMaxIntermediateValue() -> Double {
-        CrtComposer.composeMaxIntermediateValue(moduli: inputContext.moduli)
+    package func crtComposeMinIntermediateBitWidth() -> Int {
+        // Use arbitrary base converter that has same inputContext
+        rnsConvertQToBSk.crtComposer.composeMinIntermediateBitWidth()
     }
 }

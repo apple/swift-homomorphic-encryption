@@ -238,6 +238,7 @@ let package = Package(
             name: "ApplicationProtobufTests",
             dependencies: [
                 "ApplicationProtobuf",
+                "HomomorphicEncryptionProtobuf",
                 "PrivateNearestNeighborSearch",
                 "PrivateInformationRetrieval",
                 "_TestUtilities",
@@ -258,14 +259,14 @@ var enableBenchmarking: Bool {
 if enableBenchmarking {
     print("Enabling benchmarking")
     package.dependencies += [
-        .package(url: "https://github.com/ordo-one/package-benchmark", .upToNextMajor(from: "1.4.0")),
+        .package(url: "https://github.com/ordo-one/benchmark", .upToNextMajor(from: "1.4.0")),
     ]
     package.products += [.library(name: "_BenchmarkUtilities", targets: ["_BenchmarkUtilities"])]
     package.targets += [
         .target(
             name: "_BenchmarkUtilities",
             dependencies: [
-                .product(name: "Benchmark", package: "package-benchmark"),
+                .product(name: "Benchmark", package: "benchmark"),
                 "HomomorphicEncryption",
                 "HomomorphicEncryptionProtobuf",
                 "PrivateInformationRetrieval",
@@ -278,53 +279,53 @@ if enableBenchmarking {
         .executableTarget(
             name: "PolyBenchmark",
             dependencies: [
-                .product(name: "Benchmark", package: "package-benchmark"),
+                .product(name: "Benchmark", package: "benchmark"),
                 "HomomorphicEncryption",
             ],
             path: "Benchmarks/PolyBenchmark",
             swiftSettings: benchmarkSettings,
             plugins: [
-                .plugin(name: "BenchmarkPlugin", package: "package-benchmark"),
+                .plugin(name: "BenchmarkPlugin", package: "benchmark"),
             ]),
         .executableTarget(
             name: "RlweBenchmark",
             dependencies: [
-                .product(name: "Benchmark", package: "package-benchmark"),
+                .product(name: "Benchmark", package: "benchmark"),
                 "HomomorphicEncryption",
             ],
             path: "Benchmarks/RlweBenchmark",
             swiftSettings: benchmarkSettings,
             plugins: [
-                .plugin(name: "BenchmarkPlugin", package: "package-benchmark"),
+                .plugin(name: "BenchmarkPlugin", package: "benchmark"),
             ]),
         .executableTarget(
             name: "PIRBenchmark",
             dependencies: [
-                .product(name: "Benchmark", package: "package-benchmark"),
+                .product(name: "Benchmark", package: "benchmark"),
                 "HomomorphicEncryption",
                 "_BenchmarkUtilities",
             ],
             path: "Benchmarks/PrivateInformationRetrievalBenchmark",
             swiftSettings: benchmarkSettings,
             plugins: [
-                .plugin(name: "BenchmarkPlugin", package: "package-benchmark"),
+                .plugin(name: "BenchmarkPlugin", package: "benchmark"),
             ]),
         .executableTarget(
             name: "PNNSBenchmark",
             dependencies: [
-                .product(name: "Benchmark", package: "package-benchmark"),
+                .product(name: "Benchmark", package: "benchmark"),
                 "HomomorphicEncryption",
                 "_BenchmarkUtilities",
             ],
             path: "Benchmarks/PrivateNearestNeighborSearchBenchmark",
             swiftSettings: benchmarkSettings,
             plugins: [
-                .plugin(name: "BenchmarkPlugin", package: "package-benchmark"),
+                .plugin(name: "BenchmarkPlugin", package: "benchmark"),
             ]),
         .executableTarget(
             name: "SerializationBenchmark",
             dependencies: [
-                .product(name: "Benchmark", package: "package-benchmark"),
+                .product(name: "Benchmark", package: "benchmark"),
                 "HomomorphicEncryption",
                 "PrivateInformationRetrieval",
                 "_BenchmarkUtilities",
@@ -332,7 +333,7 @@ if enableBenchmarking {
             path: "Benchmarks/SerializationBenchmark",
             swiftSettings: benchmarkSettings,
             plugins: [
-                .plugin(name: "BenchmarkPlugin", package: "package-benchmark"),
+                .plugin(name: "BenchmarkPlugin", package: "benchmark"),
             ]),
     ]
 }

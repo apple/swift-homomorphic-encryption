@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -126,6 +126,74 @@ public struct EncryptionParameters<Scheme: HeScheme>: Hashable, Codable, Sendabl
         self.errorStdDev = errorStdDev
         self.securityLevel = securityLevel
 
+        try validate()
+    }
+
+    /// Initializes ``EncryptionParameters`` from predefined RLWE parameters.
+    /// - Parameter rlweParameters: Predefined RLWE parameters.
+    /// - Throws: ``HeError`` upon failure to initialize encryption parameters.
+    public init(from rlweParameters: PredefinedRlweParameters) throws {
+        try self.init(
+            polyDegree: rlweParameters.polyDegree,
+            plaintextModulus: Scheme.Scalar(rlweParameters.plaintextModulus),
+            coefficientModuli: rlweParameters.coefficientModuli.map { Scheme.Scalar($0) },
+            errorStdDev: rlweParameters.errorStdDev,
+            securityLevel: rlweParameters.securityLevel)
+    }
+
+    /// Decodes ``EncryptionParameters``.
+    ///
+    /// The decoded parameters are validated with
+    /// ``init(polyDegree:plaintextModulus:coefficientModuli:errorStdDev:securityLevel:)``,
+    /// so decoding invalid or insecure parameters throws rather than yielding an unusable value.
+    /// - Parameter decoder: Decoder to read from.
+    /// - Throws: Error upon failure to decode, or ``HeError`` upon invalid or insecure encryption parameters.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            polyDegree: container.decode(Int.self, forKey: .polyDegree),
+            plaintextModulus: container.decode(Scheme.Scalar.self, forKey: .plaintextModulus),
+            coefficientModuli: container.decode([Scheme.Scalar].self, forKey: .coefficientModuli),
+            errorStdDev: container.decode(ErrorStdDev.self, forKey: .errorStdDev),
+            securityLevel: container.decode(SecurityLevel.self, forKey: .securityLevel))
+    }
+
+    /// Returns the maximum log2 of the coefficient modulus to ensure security.
+    ///
+    /// Derived from ADPS16 cost model using the lattice estimator <https://github.com/malb/lattice-estimator/> (commit
+    /// 8b25d433d87b8f3028ea228cc3e65d5ade6780f6, from Oct 25, 2022).
+    /// - Parameters:
+    ///   - degree: Degree of the RLWE polynomial.
+    ///   - securityLevel: desired security level.
+    /// - Returns: The maximum coefficient modulus.
+    /// - Throws: Error upon invalid `degree`.
+    /// - Warning: ``SecurityLevel/unchecked`` does not enforce any security.
+    public static func maxLog2CoefficientModulus(degree: Int, securityLevel: SecurityLevel) throws -> Int {
+        switch securityLevel {
+        case .unchecked: Int.max
+        case .quantum128:
+            switch degree {
+            case 1024: 21
+            case 2048: 41
+            case 4096: 83
+            case 8192: 165
+            case 16384: 330
+            case 32768: 660
+            default:
+                throw HeError.invalidDegree(degree)
+            }
+        }
+    }
+
+    /// Checks that the encryption parameters are valid and secure.
+    ///
+    /// Every initializer, including ``init(from:)-8w1p1``, calls this function, so ``EncryptionParameters`` values are
+    /// validated upon construction.
+    /// - Throws: ``HeError`` upon invalid or insecure encryption parameters.
+    /// - Warning: If ``securityLevel`` is ``SecurityLevel/unchecked``, no guarantees are made about cryptographic
+    /// security.
+    @usableFromInline
+    package func validate() throws {
         guard polyDegree.isPowerOfTwo else {
             throw HeError.invalidEncryptionParameters(self)
         }
@@ -155,45 +223,6 @@ public struct EncryptionParameters<Scheme: HeScheme>: Hashable, Codable, Sendabl
                   modulus != Scheme.Scalar.mTilde
             else {
                 throw HeError.invalidEncryptionParameters(self)
-            }
-        }
-    }
-
-    /// Initializes ``EncryptionParameters`` from predefined RLWE parameters.
-    /// - Parameter rlweParameters: Predefined RLWE parameters.
-    /// - Throws: ``HeError`` upon failure to initialize encryption parameters.
-    public init(from rlweParameters: PredefinedRlweParameters) throws {
-        try self.init(
-            polyDegree: rlweParameters.polyDegree,
-            plaintextModulus: Scheme.Scalar(rlweParameters.plaintextModulus),
-            coefficientModuli: rlweParameters.coefficientModuli.map { Scheme.Scalar($0) },
-            errorStdDev: rlweParameters.errorStdDev,
-            securityLevel: rlweParameters.securityLevel)
-    }
-
-    /// Returns the maximum log2 of the coefficient modulus to ensure security.
-    ///
-    /// Derived from ADPS16 cost model using the lattice estimator <https://github.com/malb/lattice-estimator/> (commit
-    /// 8b25d433d87b8f3028ea228cc3e65d5ade6780f6, from Oct 25, 2022).
-    /// - Parameters:
-    ///   - degree: Degree of the RLWE polynomial.
-    ///   - securityLevel: desired security level.
-    /// - Returns: The maximum coefficient modulus.
-    /// - Throws: Error upon invalid `degree`.
-    /// - Warning: ``SecurityLevel/unchecked`` does not enforce any security.
-    public static func maxLog2CoefficientModulus(degree: Int, securityLevel: SecurityLevel) throws -> Int {
-        switch securityLevel {
-        case .unchecked: Int.max
-        case .quantum128:
-            switch degree {
-            case 1024: 21
-            case 2048: 41
-            case 4096: 83
-            case 8192: 165
-            case 16384: 330
-            case 32768: 660
-            default:
-                throw HeError.invalidDegree(degree)
             }
         }
     }
@@ -274,7 +303,7 @@ extension EncryptionParameters: CustomStringConvertible {
             "plaintextModulus=\(plaintextModulus), " +
             "coefficientModuli=\(coefficientModuli), " +
             "errorStdDev=\(errorStdDev), " +
-            "securityLevel=\(securityLevel)"
+            "securityLevel=\(securityLevel))"
     }
 }
 

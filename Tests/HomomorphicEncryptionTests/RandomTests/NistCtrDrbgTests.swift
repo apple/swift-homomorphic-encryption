@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,6 +18,55 @@ import Testing
 
 @Suite
 struct NistCtrDrbgTests {
+    @Test
+    func notCopyable() throws {
+        // `NistCtrDrbg` is `~Copyable`, so a value fork of its `(key, nonce, reseedCounter)`
+        // working state is a compile-time error. Uncommenting the lines below fails to build
+        // with "error: 'prng' used after consume":
+        //
+        //     var prng = try NistCtrDrbg()
+        //     var copy = prng
+        //     _ = try copy.ctrDrbgGenerate(count: 16)
+        //     _ = try prng.ctrDrbgGenerate(count: 16)
+        //
+        // Non-copyability cannot be observed at runtime, so what this test pins down is the
+        // behavior on either side of it: a single instance must advance, while re-seeding a
+        // fresh instance with the same entropy must reproduce the stream exactly. The latter is
+        // relied upon by seeded ciphertext serialization, and must survive this change.
+        let entropy = [UInt8](repeating: 0xAB, count: NistCtrDrbg.SeedCount)
+
+        var prng = try NistCtrDrbg(entropy: entropy)
+        let first = try prng.ctrDrbgGenerate(count: 64)
+        let second = try prng.ctrDrbgGenerate(count: 64)
+        // The stream advances rather than replaying.
+        #expect(first != second)
+
+        // Deliberate reproduction, the only remaining way to fork a stream.
+        var reseeded = try NistCtrDrbg(entropy: entropy)
+        #expect(try reseeded.ctrDrbgGenerate(count: 64) == first)
+        #expect(try reseeded.ctrDrbgGenerate(count: 64) == second)
+    }
+
+    @Test
+    func bufferedRngTakesOwnership() throws {
+        // `BufferedRng` accepts a `consuming` generator, so two wrappers cannot share DRBG
+        // state. Seeding both identically still yields identical output; that is determinism,
+        // not aliasing.
+        let seed = [UInt8](repeating: 0x11, count: NistAes128Ctr.SeedCount)
+        var lhs = try NistAes128Ctr(seed: seed)
+        var rhs = try NistAes128Ctr(seed: seed)
+        var lhsBytes = [UInt8](repeating: 0, count: 128)
+        var rhsBytes = [UInt8](repeating: 0, count: 128)
+        lhs.fill(&lhsBytes)
+        rhs.fill(&rhsBytes)
+        #expect(lhsBytes == rhsBytes)
+
+        // A second draw from `lhs` alone advances only `lhs`.
+        var lhsNext = [UInt8](repeating: 0, count: 128)
+        lhs.fill(&lhsNext)
+        #expect(lhsNext != lhsBytes)
+    }
+
     @Test
     func vector() throws {
         // Test vectors adapted from:
@@ -158,6 +207,16 @@ struct NistCtrDrbgTests {
             _ = try prng.ctrDrbgGenerate(count: expected.count)
             let output = try prng.ctrDrbgGenerate(count: expected.count)
             #expect(output == expected)
+        }
+    }
+
+    @Test
+    func invalidEntropyByteCount() {
+        let seedCount = NistCtrDrbg.SeedCount
+        for byteCount in [0, seedCount - 1, seedCount + 1] {
+            #expect(throws: HeError.invalidSeedByteCount(got: byteCount, expected: seedCount)) {
+                _ = try NistCtrDrbg(entropy: [UInt8](repeating: 0, count: byteCount))
+            }
         }
     }
 }

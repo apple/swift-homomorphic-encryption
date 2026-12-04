@@ -1,4 +1,4 @@
-// Copyright 2024 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,6 +19,8 @@ extension Bfv {
     // swiftlint:disable:next missing_docs attributes
     public static func generateSecretKey(context: Context<Self>) throws -> SecretKey<Bfv<T>> {
         var s = PolyRq<Scalar, Coeff>.zero(context: context.secretKeyContext)
+        // Sample the secret key from the system CSPRNG, not a seeded DRBG: a DRBG's
+        // buffered state is not zeroized, so it must not carry secret material.
         var rng = SystemRandomNumberGenerator()
         s.randomizeTernary(using: &rng)
 
@@ -51,7 +53,7 @@ extension Bfv {
         if config.hasRelinearizationKey {
             relinearizationKey = try Self.generateRelinearizationKey(context: context, secretKey: secretKey)
         }
-        return EvaluationKey(galoisKey: galoisKey, relinearizationKey: relinearizationKey)
+        return try EvaluationKey(galoisKey: galoisKey, relinearizationKey: relinearizationKey)
     }
 
     @inlinable
@@ -69,6 +71,9 @@ extension Bfv {
                                      currentKey: consuming PolyRq<T, Eval>,
                                      targetKey: borrowing SecretKey<Bfv<T>>) throws -> KeySwitchKey<Bfv<T>>
     {
+        // `currentKey` holds `s^2` or `s(X^k)`; erase it on every exit path, including a
+        // throw from the guard below, or from encryptZero or forwardNtt inside the loop.
+        defer { currentKey.zeroize() }
         guard let keyModulus = context.coefficientModuli.last else {
             throw HeError.invalidEncryptionParameters(context.encryptionParameters)
         }
@@ -94,9 +99,6 @@ extension Bfv {
             }
             ciphers.append(keySwitchKey)
         }
-        // zeroize currentKey and drop it
-        currentKey.zeroize()
-        _ = consume currentKey
 
         return KeySwitchKey(context: context, ciphers: ciphers)
     }

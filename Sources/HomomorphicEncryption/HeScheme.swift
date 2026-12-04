@@ -905,6 +905,8 @@ extension HeScheme {
         for index in ciphertext.polys.indices {
             try ciphertext.polys[index].multiplyInversePowerOfX(power)
         }
+        // Every polynomial changed, so a seed that generated the last polynomial no longer does.
+        ciphertext.clearSeed()
     }
 }
 

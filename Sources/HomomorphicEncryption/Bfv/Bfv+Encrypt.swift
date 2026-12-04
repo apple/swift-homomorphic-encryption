@@ -1,4 +1,4 @@
-// Copyright 2024 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -160,21 +160,25 @@ extension Bfv {
         // NTT is a linear transformation, so we can sample in Eval form directly
         let a = PolyRq<Scalar, Eval>.random(context: ciphertextContext, using: &aRng)
 
-        // use a new rng, because we might send the seed for `a` and we do not
-        // want to also send the seed for the error polynomial
+        // Sample the error from the system CSPRNG, not a seeded DRBG: we might transmit
+        // the seed for `a`, so reusing it would leak the error; and a DRBG's buffered
+        // state is not zeroized, so it must not carry secret material.
         var errRng = SystemRandomNumberGenerator()
         var errorPoly = PolyRq<Scalar, Coeff>.zero(context: ciphertextContext)
 
         errorPoly.randomizeCenteredBinomialDistribution(
             standardDeviation: context.encryptionParameters.errorStdDev.toDouble,
             using: &errRng)
+        // `e` is secret; erase it on every exit path.
+        defer { errorPoly.zeroize() }
 
         var c0Coeff = a
         PolyRq<T, Eval>.mulAssign(&c0Coeff, secretPoly: secretKey.poly)
-        var c0 = try c0Coeff.inverseNtt()
+        // The buffer holding the noiseless `a*s` becomes the public ciphertext in place;
+        // the explicit `consume` prevents an implicit copy that would leave `a*s`
+        // unscrubbed.
+        var c0 = try (consume c0Coeff).inverseNtt()
         c0 += errorPoly
-
-        errorPoly.zeroize()
 
         let aCoeff = try a.inverseNtt()
         return CanonicalCiphertext(

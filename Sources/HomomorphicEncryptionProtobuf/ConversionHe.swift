@@ -91,14 +91,19 @@ extension Apple_SwiftHomomorphicEncryption_V1_SerializedCiphertext {
         guard let serializedCiphertextType else {
             throw ConversionError.unsetOneof(oneof: Self.self, field: \Self.serializedCiphertextType)
         }
-        return switch serializedCiphertextType {
+        switch serializedCiphertextType {
         case let .seeded(seeded):
-            SerializedCiphertext.seeded(poly0: Array(seeded.poly0), seed: Array(seeded.seed))
+            return SerializedCiphertext.seeded(poly0: Array(seeded.poly0), seed: Array(seeded.seed))
         case let .full(full):
-            SerializedCiphertext.full(
+            // `correctionFactor` may come from an untrusted request, so convert exactly rather than trapping on
+            // values that do not fit in `T`.
+            guard let correctionFactor = T(exactly: full.correctionFactor) else {
+                throw HeError.invalidCorrectionFactor("Correction factor \(full.correctionFactor) exceeds \(T.max)")
+            }
+            return SerializedCiphertext.full(
                 polys: Array(full.polys),
                 skipLSBs: full.skipLsbs.map(Int.init),
-                correctionFactor: T(full.correctionFactor))
+                correctionFactor: correctionFactor)
         }
     }
 }
@@ -158,7 +163,12 @@ extension Apple_SwiftHomomorphicEncryption_V1_SerializedGaloisKey {
     public func native<T: ScalarType>() throws -> SerializedGaloisKey<T> {
         var nativeKeySwitchKeys: [Int: [SerializedCiphertext<T>]] = [:]
         for (key, value) in keySwitchKeys {
-            nativeKeySwitchKeys[Int(key)] = try value.native()
+            // `key` may come from an untrusted request, so convert exactly rather than trapping on values that
+            // do not fit in an `Int`. No such value is a valid Galois element; report its bit pattern.
+            guard let element = Int(exactly: key) else {
+                throw HeError.invalidGaloisElement(Int(truncatingIfNeeded: key))
+            }
+            nativeKeySwitchKeys[element] = try value.native()
         }
         return SerializedGaloisKey(galoisKey: nativeKeySwitchKeys)
     }
@@ -212,6 +222,11 @@ extension Apple_SwiftHomomorphicEncryption_V1_SerializedSecretKey {
 
 extension SerializedSecretKey {
     /// Converts the native object into a protobuf object.
+    ///
+    /// - Warning: The returned object holds secret material, and its generated `==` compares the serialized bytes with
+    /// `Data`'s equality, which returns as soon as it finds a differing byte. Comparing two of these objects leaks the
+    /// length of the matching prefix of the secret key through timing. Compare ``SerializedSecretKey`` values instead,
+    /// whose `==` is constant-time.
     /// - Returns: The converted protobuf object.
     @inlinable
     public func proto() -> Apple_SwiftHomomorphicEncryption_V1_SerializedSecretKey {
@@ -227,7 +242,10 @@ extension Apple_SwiftHomomorphicEncryption_V1_SerializedEvaluationKey {
     /// - Throws: Error upon upon invalid object.
     @inlinable
     public func native<T: ScalarType>() throws -> SerializedEvaluationKey<T> {
-        try SerializedEvaluationKey(galoisKey: galoisKey.native(), relinearizationKey: relinKey.native())
+        // Map absent keys to `nil` rather than to empty keys, which would claim a key that is not there.
+        try SerializedEvaluationKey(
+            galoisKey: hasGaloisKey ? galoisKey.native() : nil,
+            relinearizationKey: hasRelinKey ? relinKey.native() : nil)
     }
 
     /// Converts the protobuf object to a native type.
@@ -322,7 +340,7 @@ extension Apple_SwiftHomomorphicEncryption_V1_HeScheme {
     public func native() throws -> any HeScheme.Type {
         switch self {
         case .unspecified:
-            return NoOpScheme.self
+            throw ConversionError.invalidScheme
         case .bfv:
             return Bfv<UInt64>.self
         case .bgv:
@@ -358,7 +376,7 @@ extension Apple_SwiftHomomorphicEncryption_V1_EncryptionParameters {
     {
         switch scheme {
         case .unspecified:
-            return
+            throw ConversionError.invalidScheme
         case .bfv:
             guard schemeType.self is Bfv<UInt32>.Type || schemeType.self is Bfv<UInt64>.Type else {
                 throw ConversionError.invalidScheme

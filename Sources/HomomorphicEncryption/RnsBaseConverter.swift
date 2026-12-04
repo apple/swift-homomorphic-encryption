@@ -1,4 +1,4 @@
-// Copyright 2024 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -77,8 +77,8 @@ struct RnsBaseConverter<T: ScalarType>: Sendable {
     ///
     /// The composition yields a polynomial with coefficients in `[0, q - 1]`.
     /// - Parameter poly: Polynomial to compose.
-    /// - Returns: The coefficients in the composed polynomial. Each coefficient must be able to store values up to
-    /// `crtComposeMaxIntermediateValue`.
+    /// - Returns: The coefficients in the composed polynomial. `V` must have at least
+    /// `CrtComposer.composeMinIntermediateBitWidth()` bits.
     /// - Throws: `HeError` upon failure to compose the polynomial.
     /// - Warning: `V`'s operations must be constant time to prevent leaking `poly` through timing.
     @inlinable

@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import _TestUtilities
+import Foundation
 @testable import HomomorphicEncryption
 import Testing
 
@@ -144,7 +145,7 @@ struct EncryptionParametersTests {
             #expect(throws: HeError.insecureEncryptionParameters(
                 """
                 EncryptionParameters<NoOpScheme>(degree=1024, plaintextModulus=257, \
-                coefficientModuli=[17179869209], errorStdDev=stdDev32, securityLevel=quantum128
+                coefficientModuli=[17179869209], errorStdDev=stdDev32, securityLevel=quantum128)
                 """))
             {
                 try EncryptionParameters<NoOpScheme>(
@@ -212,6 +213,66 @@ struct EncryptionParametersTests {
                                                       errorStdDev: ErrorStdDev.stdDev32,
                                                       securityLevel: SecurityLevel.unchecked)
             }
+        }
+    }
+
+    /// Decoding must run the same validation as the throwing initializer, so that a decoded value can never claim a
+    /// ``SecurityLevel`` its `(polyDegree, log2(q))` does not satisfy.
+    @Test
+    func decodeValidates() throws {
+        typealias Scheme = Bfv<UInt64>
+
+        // A valid parameter set round-trips unchanged, i.e. the wire format is preserved.
+        let parameters = try EncryptionParameters<Scheme>(from: .n_8192_logq_3x55_logt_24)
+        let encoded = try JSONEncoder().encode(parameters)
+        #expect(try JSONDecoder().decode(EncryptionParameters<Scheme>.self, from: encoded) == parameters)
+
+        // swiftlint:disable:next local_doc_comment
+        /// Returns the JSON encoding of `parameters`, with `key` set to `value`.
+        func encodedParameters(replacingKey key: String, with value: some Any) throws -> Data {
+            var json = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            json[key] = value
+            return try JSONSerialization.data(withJSONObject: json)
+        }
+
+        // `logq = 3 * 55 = 165` satisfies the `quantum128` bound at `degree=8192`, but not at `degree=1024`, whose
+        // bound is `logq <= 21`.
+        #expect(throws: HeError.insecureEncryptionParameters(
+            """
+            EncryptionParameters<Bfv<UInt64>>(degree=1024, plaintextModulus=8404993, \
+            coefficientModuli=[36028797018652673, 36028797017571329, 36028797017456641], \
+            errorStdDev=stdDev32, securityLevel=quantum128)
+            """))
+        {
+            try JSONDecoder().decode(
+                EncryptionParameters<Scheme>.self,
+                from: encodedParameters(replacingKey: "polyDegree", with: 1024))
+        }
+
+        // Degree not a power of two.
+        #expect(throws: HeError.invalidEncryptionParameters(
+            """
+            EncryptionParameters<Bfv<UInt64>>(degree=8191, plaintextModulus=8404993, \
+            coefficientModuli=[36028797018652673, 36028797017571329, 36028797017456641], \
+            errorStdDev=stdDev32, securityLevel=quantum128)
+            """))
+        {
+            try JSONDecoder().decode(
+                EncryptionParameters<Scheme>.self,
+                from: encodedParameters(replacingKey: "polyDegree", with: 8191))
+        }
+
+        // Non-prime plaintext modulus.
+        #expect(throws: HeError.invalidEncryptionParameters(
+            """
+            EncryptionParameters<Bfv<UInt64>>(degree=8192, plaintextModulus=8404992, \
+            coefficientModuli=[36028797018652673, 36028797017571329, 36028797017456641], \
+            errorStdDev=stdDev32, securityLevel=quantum128)
+            """))
+        {
+            try JSONDecoder().decode(
+                EncryptionParameters<Scheme>.self,
+                from: encodedParameters(replacingKey: "plaintextModulus", with: 8_404_992))
         }
     }
 

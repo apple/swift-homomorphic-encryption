@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,6 +18,7 @@ import ApplicationProtobuf
 import Crypto
 import Foundation
 @testable import HomomorphicEncryption
+import HomomorphicEncryptionProtobuf
 @testable import PrivateInformationRetrieval
 import Testing
 
@@ -114,5 +115,72 @@ struct PirConversionTests {
                                                   symmetricPirClientConfig: symmetricPirClientConfig)
         roundTrip = try keywordPirParameter.proto().nativeWithSymmetricPirClientConfig()
         #expect(roundTrip == keywordPirParameter)
+    }
+
+    /// `numPirCalls` arrives from an untrusted request, so a value too large for an `Int` must
+    /// throw rather than trap while converting.
+    @Test
+    func encryptedIndicesRejectsOutOfRangeNumPirCalls() throws {
+        let context = try Context<Bfv<UInt32>>(encryptionParameters: .init(from: .n_4096_logq_27_28_28_logt_13))
+        var proto = Apple_SwiftHomomorphicEncryption_Pir_V1_EncryptedIndices()
+        proto.numPirCalls = UInt64(Int.max) + 1
+        #expect(throws: PirError.self) {
+            let _: Query<Bfv<UInt32>> = try proto.native(context: context)
+        }
+    }
+
+    /// Replays a malformed request from protobuf bytes: a `PIRRequest` that omits the query, and an
+    /// evaluation key whose only Galois key uses element 0 with a truncated seed. Each must throw
+    /// rather than trap on its way to the server.
+    @Test
+    func malformedRequestFromBytesThrows() throws {
+        typealias Scheme = Bfv<UInt32>
+        let context: Context<Scheme> = try TestUtils.getTestContext()
+
+        let evaluationKeyBytes = try Apple_SwiftHomomorphicEncryption_V1_SerializedEvaluationKey.with { key in
+            key.galoisKey.keySwitchKeys[0] = .with { keySwitchKey in
+                keySwitchKey.keySwitchKey.ciphertexts = [.with { ciphertext in
+                    ciphertext.seeded = .with { seeded in
+                        seeded.poly0 = Data(repeating: 0, count: 28160)
+                        seeded.seed = Data(repeating: 0, count: 1)
+                    }
+                }]
+            }
+        }.serializedBytes() as [UInt8]
+        let evaluationKeyProto = try Apple_SwiftHomomorphicEncryption_V1_SerializedEvaluationKey(
+            serializedBytes: evaluationKeyBytes)
+        #expect(throws: HeError.invalidGaloisElement(0)) {
+            let _: EvaluationKey<Scheme> = try evaluationKeyProto.native(context: context)
+        }
+
+        let requestBytes = try Apple_SwiftHomomorphicEncryption_Api_Pir_V1_PIRRequest.with { request in
+            request.configurationHash = Data(repeating: 1, count: 32)
+        }.serializedBytes() as [UInt8]
+        let request = try Apple_SwiftHomomorphicEncryption_Api_Pir_V1_PIRRequest(serializedBytes: requestBytes)
+        #expect(!request.hasQuery)
+        let query: Query<Scheme> = try request.query.native(context: context)
+        #expect(query.ciphertexts.isEmpty)
+        #expect(query.indicesCount == 0)
+
+        // Even with a well-formed evaluation key, the empty query must be rejected by the server.
+        let config = try IndexPirConfig(entryCount: 100,
+                                        entrySizeInBytes: 8,
+                                        dimensionCount: 2,
+                                        batchSize: 1,
+                                        unevenDimensions: false,
+                                        keyCompression: .noCompression)
+        typealias Server = MulPirServer<Scheme>
+        let parameter = Server.generateParameter(config: config, with: context)
+        let database = PirTestUtils.randomIndexPirDatabase(entryCount: parameter.entryCount,
+                                                           entrySizeInBytes: parameter.entrySizeInBytes)
+        let server = try Server(
+            parameter: parameter,
+            context: context,
+            database: Server.process(database: database, with: context, using: parameter))
+        let evaluationKey = try MulPirClient<Scheme>(parameter: parameter, context: context)
+            .generateEvaluationKey(using: context.generateSecretKey())
+        #expect(throws: PirError.self) {
+            try server.computeResponse(to: query, using: evaluationKey)
+        }
     }
 }

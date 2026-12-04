@@ -33,7 +33,12 @@ extension Apple_SwiftHomomorphicEncryption_Pir_V1_EncryptedIndices {
                 deserialize: serializedCiphertext,
                 context: context)
         }
-        return Query(ciphertexts: ciphertexts, indicesCount: Int(numPirCalls))
+        // `numPirCalls` comes from an untrusted request, so convert exactly rather than trapping on
+        // values that do not fit in an `Int`.
+        guard let indicesCount = Int(exactly: numPirCalls) else {
+            throw PirError.validationError("Query has \(numPirCalls) PIR calls, expected at most \(Int.max)")
+        }
+        return Query(ciphertexts: ciphertexts, indicesCount: indicesCount)
     }
 }
 

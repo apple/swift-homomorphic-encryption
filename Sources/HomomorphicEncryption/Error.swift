@@ -1,4 +1,4 @@
-// Copyright 2024 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -17,6 +17,10 @@ import Foundation
 /// Error type for ``HomomorphicEncryption``.
 public enum HeError: Error, Equatable {
     case coprimeModuli(moduli: [Int64])
+    /// Two seeded ciphertexts of a serialized key share a seed, so they share the same pseudorandom polynomial.
+    ///
+    /// Seeds are sent in the clear, so the error reports the repeated seed.
+    case duplicateSeed(seed: [UInt8])
     case emptyModulus
     case encodingDataCountExceedsLimit(count: Int, limit: Int)
     /// The actual encoding data might be sensitive, so we omit it.
@@ -40,6 +44,7 @@ public enum HeError: Error, Equatable {
     case invalidPolyContext(_ description: String)
     case invalidRotationParameter(range: Int, columnCount: Int)
     case invalidRotationStep(step: Int, degree: Int)
+    case invalidSeedByteCount(got: Int, expected: Int)
     case missingGaloisElement(element: Int)
     case missingGaloisKey
     case missingRelinearizationKey
@@ -49,6 +54,9 @@ public enum HeError: Error, Equatable {
     case serializationBufferNotContiguous
     case serializationBufferSizeMismatch(polyContext: String, actual: Int, expected: Int)
     case serializedBufferSizeMismatch(polyContext: String, actual: Int, expected: Int)
+    /// The actual coefficient might be sensitive, so we omit it.
+    case serializedCoefficientOutOfRange(modulus: Int64)
+    case serializedPolyCountMismatch(actual: Int, expected: Int)
     case simdEncodingNotSupported(_ description: String)
     case unequalContexts(_ description: String)
     case unsupportedHeOperation(description: String)
@@ -186,6 +194,8 @@ extension HeError: LocalizedError {
         switch self {
         case let .coprimeModuli(moduli):
             "Coprime moduli \(moduli)"
+        case let .duplicateSeed(seed):
+            "Duplicate seed \(seed) in serialized key"
         case .emptyModulus:
             "Empty modulus"
         case let .encodingDataCountExceedsLimit(count, limit):
@@ -230,6 +240,8 @@ extension HeError: LocalizedError {
             "Invalid rotation parameter: rotation circle \(range) must be a factor of column size \(columnCount)"
         case let .invalidRotationStep(step, degree):
             "Invalid rotation step \(step) for degree \(degree)"
+        case let .invalidSeedByteCount(got, expected):
+            "Invalid seed byte count: got \(got), expected \(expected)"
         case let .missingGaloisElement(element):
             "Missing Galois element \(element)"
         case .missingGaloisKey:
@@ -257,6 +269,10 @@ extension HeError: LocalizedError {
             actual: actual,
             expected: expected):
             "Serialized buffer size mismatch: \(polyContext), actual size: \(actual), expected size: \(expected), "
+        case let .serializedCoefficientOutOfRange(modulus: modulus):
+            "Serialized coefficient not less than the modulus \(modulus)"
+        case let .serializedPolyCountMismatch(actual: actual, expected: expected):
+            "Serialized polynomial count mismatch: actual count: \(actual), expected count: \(expected)"
         case let .simdEncodingNotSupported(encryptionParameters):
             "SIMD encoding is not supported for encryption parameters \(encryptionParameters)"
         case let .unequalContexts(description):

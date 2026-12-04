@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -52,6 +52,7 @@ extension Ciphertext {
         switch serialized {
         case let .seeded(poly0: poly0, seed: seed):
             let poly = try PolyRq<_, Format>(deserialize: poly0, context: polyContext)
+            // Rejects a wire seed whose byte count the generator cannot expand.
             var rng = try NistAes128Ctr(seed: seed)
             let a = PolyRq<_, Eval>.random(context: polyContext, using: &rng)
             let poly1: PolyRq<Scalar, Format> = try a.convertFormat()
@@ -59,7 +60,18 @@ extension Ciphertext {
             self.correctionFactor = 1
             self.seed = seed
         case let .full(polys: polys, skipLSBs: skipLSBs, correctionFactor: correctionFactor):
-            self.polys = try Serialize.deserializePolys(from: polys, context: polyContext, skipLSBs: skipLSBs)
+            let deserialized: [PolyRq<Scheme.Scalar, Format>] = try Serialize.deserializePolys(
+                from: polys,
+                context: polyContext,
+                skipLSBs: skipLSBs)
+            // A ciphertext has at least as many polynomials as a fresh encryption; fewer would trap in any
+            // subsequent use, e.g. `polyContext()`.
+            guard deserialized.count >= Scheme.freshCiphertextPolyCount else {
+                throw HeError.serializedPolyCountMismatch(
+                    actual: deserialized.count,
+                    expected: Scheme.freshCiphertextPolyCount)
+            }
+            self.polys = deserialized
             self.correctionFactor = correctionFactor
         }
     }
@@ -110,7 +122,10 @@ extension Ciphertext {
     /// - seealso: ``Ciphertext/serialize(indices:forDecryption:)``.
     @inlinable
     func serialize(forDecryption: Bool = false) -> SerializedCiphertext<Scalar> {
-        if !seed.isEmpty, polys.count == 2 {
+        // The seeded form transmits neither the last polynomial nor the correction factor, so it is
+        // only usable while the seed still generates the last polynomial and the correction factor
+        // is the one deserialization assumes.
+        if !seed.isEmpty, polys.count == 2, correctionFactor == 1 {
             return serialize(seed: seed)
         }
 
@@ -123,19 +138,10 @@ extension Ciphertext {
             Array(repeating: 0, count: polys.count)
         }
 
-        var byteCount = MemoryLayout<UInt16>.size
-        for skipLSB in skipLSBs {
-            byteCount += polyContext().serializationByteCount(skipLSBs: skipLSB)
-        }
-        var polysBuffer = [UInt8](repeating: 0, count: byteCount)
-        // safe because we initialize the buffer with correct count
-        // swiftlint:disable:next force_try
-        try! Serialize
-            .serializePolys(
-                polys,
-                to: &polysBuffer,
-                context: polyContext(),
-                skipLSBs: skipLSBs)
+        let polysBuffer = Serialize.serializePolys(
+            polys,
+            context: polyContext(),
+            skipLSBs: skipLSBs)
         return .full(
             polys: polysBuffer,
             skipLSBs: skipLSBs,
@@ -145,7 +151,31 @@ extension Ciphertext {
     @inlinable
     func serialize(seed: [UInt8]) -> SerializedCiphertext<Scalar> {
         precondition(polys.count == 2)
+        // Debug-only: re-expanding the seed costs several times the serialization it guards, and
+        // allocates on every call, so it is too expensive to check in release. Callers that rewrite
+        // the last polynomial are responsible for clearing the seed.
+        assert(seedGeneratesLastPoly(seed: seed), "seed does not generate last poly")
         let polyBuffer = polys[0].serialize()
         return .seeded(poly0: polyBuffer, seed: seed)
+    }
+
+    /// Whether the last polynomial still equals the polynomial the seed expands to.
+    ///
+    /// The seeded serialization transmits only `polys[0]` and the seed, so deserialization
+    /// reconstructs the last polynomial by re-expanding the seed. Every operation that rewrites that
+    /// polynomial must therefore clear the seed; forgetting to do so silently replaces the
+    /// polynomial on the wire and destroys the plaintext.
+    @inlinable
+    func seedGeneratesLastPoly(seed: [UInt8]) -> Bool {
+        guard let lastPoly = polys.last, seed.count == NistAes128Ctr.SeedCount else {
+            return false
+        }
+        do {
+            var rng = try NistAes128Ctr(seed: seed)
+            let a = PolyRq<Scalar, Eval>.random(context: lastPoly.context, using: &rng)
+            return try a.convertFormat() == lastPoly
+        } catch {
+            return false
+        }
     }
 }

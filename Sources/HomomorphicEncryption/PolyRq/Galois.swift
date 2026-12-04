@@ -1,4 +1,4 @@
-// Copyright 2024 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -100,7 +100,7 @@ struct GaloisEvalIterator: IteratorProtocol {
 
 extension FixedWidthInteger {
     @inlinable
-    func isValidGaloisElement(for degree: Int) -> Bool {
+    package func isValidGaloisElement(for degree: Int) -> Bool {
         degree.isPowerOfTwo && !isMultiple(of: 2) && (self < (degree &<< 1)) && (self > 1)
     }
 }

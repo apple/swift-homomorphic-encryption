@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -74,6 +74,47 @@ public struct Array2d<T: Equatable & AdditiveArithmetic & Sendable>: Equatable, 
             data: [T](Array(repeating: T.zero, count: rowCount * columnCount)),
             rowCount: rowCount,
             columnCount: columnCount)
+    }
+}
+
+extension Array2d {
+    /// Equality comparison.
+    ///
+    /// When `T` is a `FixedWidthInteger`, compares all elements using bitwise operations with no data-dependent
+    /// branching or early exit, so the running time depends only on the array shape and not on the values being
+    /// compared. This makes it safe to compare arrays holding secret data (e.g. polynomial coefficients) without
+    /// leaking their contents through timing. Since this is the sole `Equatable` witness, equality on any type that
+    /// composes an ``Array2d`` (e.g. through a compiler-synthesized `==`) also routes through this comparison.
+    ///
+    /// For other element types, e.g. `Float`, elements are compared with `T`'s `==`, which may exit early.
+    /// - Parameters:
+    ///   - lhs: Array to compare.
+    ///   - rhs: Array to compare.
+    /// - Returns: Whether the two arrays are equal.
+    @inlinable
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        // The array shape is not considered secret, so it is safe to branch on it. Comparing the shape rather than
+        // just the element count also distinguishes arrays that hold the same elements in a different layout.
+        guard lhs.shape == rhs.shape else {
+            return false
+        }
+        if let integerType = T.self as? any FixedWidthInteger.Type {
+            return constantTimeEquals(lhs.data, rhs.data, as: integerType)
+        }
+        return lhs.data == rhs.data
+    }
+
+    /// Constant-time equality comparison of equal-length arrays of a `FixedWidthInteger` element type.
+    /// - Parameters:
+    ///   - lhs: Array to compare.
+    ///   - rhs: Array to compare. Must have the same count as `lhs`.
+    ///   - _: `T`, as a `FixedWidthInteger` type.
+    /// - Returns: Whether the two arrays are equal.
+    @inlinable
+    static func constantTimeEquals<V: FixedWidthInteger>(_ lhs: [T], _ rhs: [T], as _: V.Type) -> Bool {
+        // `V` is `T`, so reinterpreting `[T]` as `[V]` is a no-op.
+        assert(T.self == V.self)
+        return unsafeBitCast(lhs, to: [V].self).constantTimeEquals(unsafeBitCast(rhs, to: [V].self))
     }
 }
 
@@ -205,13 +246,17 @@ extension Array2d {
         rowCount += newRowCount
     }
 
-    // Sets all the data to zero. This is useful for clearing sensitive data.
+    /// Sets all the data to zero. This is useful for clearing sensitive data.
+    ///
+    /// - Warning: Scrubs only storage uniquely referenced by `self`. If the backing
+    /// storage is shared via copy-on-write, Swift clones the buffer and only the clone
+    /// is zeroed; the shared original survives. Callers erasing secrets must ensure
+    /// `self` uniquely owns its storage.
     @inlinable
-    mutating func zeroize() {
-        let zeroizeSize = data.count * MemoryLayout<T>.size
+    package mutating func zeroize() {
         data.withUnsafeMutableBytes { dataPointer in
             // swiftlint:disable:next force_unwrapping
-            HomomorphicEncryption.zeroize(dataPointer.baseAddress!, zeroizeSize)
+            HomomorphicEncryption.zeroize(dataPointer.baseAddress!, dataPointer.count)
         }
     }
 

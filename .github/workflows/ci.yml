@@ -16,26 +16,24 @@ concurrency:
 env:
   SWIFTLINT_VERSION: 0.58.2
   SWIFTFORMAT_VERSION: 0.55.5
-  SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_BENCHMARKING: 1
 jobs:
   soundness:
     name: soundness
-    uses: swiftlang/github-workflows/.github/workflows/soundness.yml@main
+    # Note: this commit is used in soundness & swifttests workflows, so they should be kept in sync
+    uses: swiftlang/github-workflows/.github/workflows/soundness.yml@e8b910942e79fb2c0654a87804d8f16e2304285c  # 0.0.19
     with:
       # https://github.com/swiftlang/swift-package-manager/issues/8103
       api_breakage_check_enabled: false
-      # swift:6.2-noble leads to issues with Snippets
-      # e.g. https://github.com/apple/swift-homomorphic-encryption/actions/runs/18144503507/job/51643132814#step:5:1087
-      docs_check_container_image: swift:6.1-noble
+      docs_check_container_image: swift:6.2.2-noble
       format_check_enabled: false
   tests:
     name: swifttests
-    uses: swiftlang/github-workflows/.github/workflows/swift_package_test.yml@main
+    # Note: this commit is used in soundness & swifttests workflows, so they should be kept in sync
+    uses: swiftlang/github-workflows/.github/workflows/swift_package_test.yml@e8b910942e79fb2c0654a87804d8f16e2304285c  # 0.0.19
     with:
       enable_windows_checks: false
       enable_macos_checks: true
       macos_env_vars: SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_BENCHMARKING=1
-      macos_xcode_versions: '["swift_6.0", "swift_6.1", "swift_6.2", "swift_6.3"]'
       macos_pre_build_command: "brew install jemalloc"
       macos_build_command: |
         swift test --configuration release;
@@ -44,6 +42,7 @@ jobs:
             swift run -Xlinker -rpath -Xlinker $DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/Library/Frameworks/ --configuration release ${basename}
         done
       linux_swift_versions: '["6.0", "6.1", "6.2", "6.3"]'
+      linux_env_vars: SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_BENCHMARKING=1
       linux_pre_build_command: "apt-get update && apt-get install -y libjemalloc-dev"
       linux_build_command: >
         swift test --configuration release;
@@ -53,10 +52,10 @@ jobs:
         done
   pre-commit:
     timeout-minutes: 1
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Install pre-commit
         run: pip install pre-commit
       - name: Pre-commit checks
@@ -67,10 +66,10 @@ jobs:
           pre-commit run --all-files
   insert-license:
     timeout-minutes: 1
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 2
       - name: Install pre-commit
@@ -81,16 +80,19 @@ jobs:
         run: pre-commit run insert-license --files $(git diff --name-only HEAD~1)
   lint:
     timeout-minutes: 15
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+      - name: Determine Swift version
+        id: swift-version
+        run: echo "hash=$(swift --version | shasum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Cache SwiftLint
         id: cache-swiftlint
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /tmp/swiftlint/SwiftLint/.build/release/swiftlint
-          key: ${{ runner.os }}-swiftlint-${{ env.SWIFTLINT_VERSION }}
+          key: ${{ runner.os }}-swiftlint-${{ env.SWIFTLINT_VERSION }}-${{ steps.swift-version.outputs.hash }}
       - name: Install SwiftLint
         if: steps.cache-swiftlint.outputs.cache-hit != 'true'
         run: |
@@ -99,16 +101,19 @@ jobs:
         run: /tmp/swiftlint/SwiftLint/.build/release/swiftlint lint --strict .
   lockwood-swiftformat:
     timeout-minutes: 5
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+      - name: Determine Swift version
+        id: swift-version
+        run: echo "hash=$(swift --version | shasum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Cache SwiftFormat
         id: cache-swiftformat
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /tmp/swiftformat/SwiftFormat/.build/release/swiftformat
-          key: ${{ runner.os }}-swiftformat-${{ env.SWIFTFORMAT_VERSION }}
+          key: ${{ runner.os }}-swiftformat-${{ env.SWIFTFORMAT_VERSION }}-${{ steps.swift-version.outputs.hash }}
       - name: Install Lockwood SwiftFormat
         if: steps.cache-swiftformat.outputs.cache-hit != 'true'
         run: |
@@ -117,9 +122,9 @@ jobs:
         run: /tmp/swiftformat/SwiftFormat/.build/release/swiftformat --strict .
   check-doc-comments:
     timeout-minutes: 5
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Check documentation comments
         run: ci/run-apple-swift-format.sh

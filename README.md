@@ -266,4 +266,3 @@ and previewed by running
 ```sh
 SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_DOCCPLUGIN=1 swift package --disable-sandbox preview-documentation --target HomomorphicEncryption
 ```
-## Test

@@ -24,7 +24,8 @@ jobs:
     with:
       # https://github.com/swiftlang/swift-package-manager/issues/8103
       api_breakage_check_enabled: false
-      docs_check_container_image: swift:6.2.2-noble
+      # Package.swift requires swift-tools-version 6.3.
+      docs_check_container_image: swift:6.3-noble
       format_check_enabled: false
   tests:
     name: swifttests
@@ -34,6 +35,8 @@ jobs:
       enable_windows_checks: false
       enable_macos_checks: true
       macos_env_vars: SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_BENCHMARKING=1
+      # Package.swift requires swift-tools-version 6.3 and macOS 26.
+      macos_xcode_versions: '["swift_6.3", "swift_6.4"]'
       macos_pre_build_command: "brew install jemalloc"
       macos_build_command: |
         swift test --configuration release;
@@ -41,6 +44,8 @@ jobs:
             basename=$(basename "$filename" .swift)
             swift run -Xlinker -rpath -Xlinker $DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/Library/Frameworks/ --configuration release ${basename}
         done
+      # Package.swift requires swift-tools-version 6.3.
+      linux_exclude_swift_versions: "[{\"swift_version\": \"5.9\"}, {\"swift_version\": \"5.10\"}, {\"swift_version\": \"6.0\"}, {\"swift_version\": \"6.1\"}, {\"swift_version\": \"6.2\"}]"
       linux_env_vars: SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_BENCHMARKING=1
       linux_pre_build_command: "apt-get update && apt-get install -y libjemalloc-dev"
       linux_build_command: >
@@ -49,6 +54,40 @@ jobs:
             basename=$(basename "$filename" .swift)
             swift run --configuration release ${basename}
         done
+  simd-ntt-trait:
+    # The `SimdNtt` trait builds the AVX2 NTT kernel, which only runs on x86_64 CPUs with AVX2. The arm64 run checks that
+    # the trait's x86_64 target feature flag does not break arm64 builds, where the NEON kernels run with or without it.
+    name: SimdNtt trait (${{ matrix.arch }})
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: swift:6.3-noble
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Check the runner supports AVX2
+        if: matrix.arch == 'x86_64'
+        run: |
+          grep -qw avx2 /proc/cpuinfo || { echo "::error::The runner CPU has no AVX2, so the AVX2 NTT kernel can't be tested"; exit 1; }
+      - name: Test with the SimdNtt trait
+        run: |
+          set -o pipefail
+          swift test --configuration release --traits SimdNtt 2>&1 | tee test-output.txt
+      - name: Check the AVX2 NTT test ran
+        if: matrix.arch == 'x86_64'
+        # `avx2NttMatchesSwift()` is skipped, not failed, on a CPU without AVX2.
+        run: |
+          grep -q 'Test avx2NttMatchesSwift() passed' test-output.txt || { echo "::error::avx2NttMatchesSwift() did not pass"; exit 1; }
   pre-commit:
     timeout-minutes: 1
     runs-on: ubuntu-latest

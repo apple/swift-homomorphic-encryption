@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.3
 // The swift-tools-version declares the minimum version of Swift required to build this package.
 // Remember to update CI if changing
 
@@ -26,6 +26,26 @@ let executableSettings: [SwiftSetting] =
     [.unsafeFlags(["-cross-module-optimization"], .when(configuration: .release))]
 
 let benchmarkSettings: [SwiftSetting] = [.unsafeFlags(["-cross-module-optimization"], .when(configuration: .release))]
+
+/// The NTT for 32-bit moduli below 2^30 runs on a SIMD kernel, in Swift over intrinsics: NEON on arm64 from degree 16
+/// in every build, and with this opt-in trait AVX2 (the `NttAvx2` target) on x86_64 CPUs with AVX2 from degree 64. The
+/// AVX2 kernel needs the unsafe flag in `nttAvx2Settings`, so it stays behind the trait. Other targets keep the Swift
+/// NTT.
+let simdNttTrait = "SimdNtt"
+
+/// With the trait, `NttAvx2` is compiled for AVX2 throughout. Swift has no per-function target attribute in the
+/// supported compilers, so the clang target feature its intrinsics need is set for the whole module, and callers check
+/// the CPU before calling into it.
+///
+/// SwiftPM cannot condition a setting on the architecture, so the flag reaches arm64 builds too. It therefore goes to
+/// clang's frontend as a target feature rather than as `-mavx2`, which clang refuses outright for arm64 targets. On
+/// arm64, with the trait, LLVM prints that `+avx2` is not a recognized feature and ignores it; the module's sources are
+/// empty there.
+let nttAvx2Settings: [SwiftSetting] = [
+    .unsafeFlags(
+        ["-Xcc", "-Xclang", "-Xcc", "-target-feature", "-Xcc", "-Xclang", "-Xcc", "+avx2"],
+        .when(traits: [simdNttTrait])),
+]
 
 let package = Package(
     name: "swift-homomorphic-encryption",
@@ -60,6 +80,15 @@ let package = Package(
         .executable(name: "PNNSGenerateDatabase", targets: ["PNNSGenerateDatabase"]),
         .executable(name: "PNNSProcessDatabase", targets: ["PNNSProcessDatabase"]),
     ],
+    traits: [
+        .trait(
+            name: simdNttTrait,
+            description: """
+                Run the NTT for 32-bit moduli below 2^30 on the AVX2 kernel, in Swift over intrinsics, on x86_64 CPUs \
+                with AVX2 from degree 64. arm64 runs the NEON kernel from degree 16 with or without the trait. Other \
+                targets, CPUs and degrees keep the Swift NTT.
+                """),
+    ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-algorithms", from: "1.2.0"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.2.0"),
@@ -80,15 +109,21 @@ let package = Package(
             name: "CUtil",
             dependencies: [],
             path: "Sources/CUtil",
-            sources: ["zeroize.c"],
+            sources: ["cpu_features.c", "zeroize.c"],
             publicHeadersPath: "."),
+        .target(
+            name: "NttAvx2",
+            dependencies: ["ModularArithmetic"],
+            swiftSettings: librarySettings + nttAvx2Settings),
         .target(
             name: "HomomorphicEncryption",
             dependencies: [
+                .product(name: "Algorithms", package: "swift-algorithms"),
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "_CryptoExtras", package: "swift-crypto"),
                 "CUtil",
                 "ModularArithmetic",
+                "NttAvx2",
             ],
             swiftSettings: librarySettings),
         .target(
@@ -341,6 +376,6 @@ if enableBenchmarking {
 // Set the minimum macOS version for the package
 #if canImport(Darwin)
 package.platforms = [
-    .macOS(.v15), // Constrained by UInt128 support
+    .macOS(.v26), // Constrained by use of Span
 ]
 #endif

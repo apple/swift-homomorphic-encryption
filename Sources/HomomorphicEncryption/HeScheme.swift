@@ -644,6 +644,29 @@ public protocol HeScheme {
     static func innerProductAsync(ciphertexts: some Collection<EvalCiphertext>,
                                   plaintexts: some Collection<EvalPlaintext?>) async throws -> EvalCiphertext
 
+    /// Computes one inner product per `ciphertexts.count`-long column of `plaintexts`.
+    ///
+    /// The `c`-th result encrypts `sum_{i, plaintexts[c * n + i] != nil} ciphertexts[i] * plaintexts[c * n + i]`, for
+    /// `n = ciphertexts.count`. Computing the columns together can be faster than one
+    /// ``HeScheme/innerProduct(ciphertexts:plaintexts:)-1x1ft`` call per column.
+    /// - Parameters:
+    ///   - ciphertexts: Ciphertexts. Must not be empty.
+    ///   - plaintexts: Plaintexts, `columnCount` columns of `ciphertexts.count` each. `nil` plaintexts indicate zero
+    /// plaintexts which can be ignored in the computation.
+    ///   - columnCount: Number of columns. Must be positive.
+    /// - Returns: The column inner products, in column order.
+    /// - Throws: Error upon failure to compute the inner products, including if the ciphertexts are empty or the
+    /// plaintext count is not `columnCount * ciphertexts.count`.
+    /// - seealso: ``HeScheme/innerProductsAsync(ciphertexts:plaintexts:columnCount:)`` for an async version.
+    static func innerProducts(ciphertexts: some Collection<EvalCiphertext>,
+                              plaintexts: some Collection<EvalPlaintext?>,
+                              columnCount: Int) throws -> [EvalCiphertext]
+
+    /// The async version of ``HeScheme/innerProducts(ciphertexts:plaintexts:columnCount:)``.
+    static func innerProductsAsync(ciphertexts: some Collection<EvalCiphertext>,
+                                   plaintexts: some Collection<EvalPlaintext?>,
+                                   columnCount: Int) async throws -> [EvalCiphertext]
+
     /// In-place ciphertext multiplication: `ciphertext *= ciphertext`.
     ///
     /// - Parameters:
@@ -1458,5 +1481,27 @@ extension Context {
         -> EvaluationKey<Scheme>
     {
         try Scheme.generateEvaluationKey(context: self, config: config, using: secretKey)
+    }
+}
+
+extension HeScheme {
+    /// Computes one inner product per `ciphertexts.count`-long column of `plaintexts`, one column at a time.
+    /// - Parameters:
+    ///   - ciphertexts: Ciphertexts. Must not be empty.
+    ///   - plaintexts: Plaintexts, `columnCount` columns of `ciphertexts.count` each.
+    ///   - columnCount: Number of columns. Must be positive.
+    /// - Returns: The column inner products, in column order.
+    /// - Throws: Error upon failure to compute the inner products.
+    @inlinable
+    public static func innerProducts(ciphertexts: some Collection<EvalCiphertext>,
+                                     plaintexts: some Collection<EvalPlaintext?>,
+                                     columnCount: Int) throws -> [EvalCiphertext]
+    {
+        let plaintexts = Array(plaintexts)
+        let rowCount = ciphertexts.count
+        try validateInnerProductColumns(rowCount: rowCount, plaintextCount: plaintexts.count, columnCount: columnCount)
+        return try stride(from: 0, to: plaintexts.count, by: rowCount).map { start in
+            try innerProduct(ciphertexts: ciphertexts, plaintexts: plaintexts[start..<(start + rowCount)])
+        }
     }
 }

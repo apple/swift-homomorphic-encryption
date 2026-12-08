@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -194,6 +194,12 @@ extension UnsignedInteger where Self: FixedWidthInteger {
 }
 
 extension CoreScalarType {
+    /// Computes the full product `self * rhs` as one double-width value.
+    @inlinable
+    package func multipliedDoubleWidth(by rhs: Self) -> DoubleWidth {
+        DoubleWidth(multipliedFullWidth(by: rhs))
+    }
+
     /// Computes modular exponentiation.
     ///
     /// Computes self raised to the power of `exponent` mod `modulus, i.e., `self^exponent mod modulus`.

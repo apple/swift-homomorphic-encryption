@@ -126,82 +126,12 @@ extension Bfv {
         target: PolyRq<Scalar, CanonicalCiphertextFormat>,
         keySwitchingKey: KeySwitchKey<Self>) throws -> [PolyRq<Scalar, CanonicalCiphertextFormat>]
     {
-        //  The implementation loosely follows the outline on page 36 of <https://eprint.iacr.org/2021/204.pdf>.
-        // The inner product is computed in an extended base `q_0, q_1, ..., q_l, q_{ks}`, where `q_{ks}` is the special
-        // key-switching modulus.
-
-        let degree = target.degree
-        let decomposeModuliCount = target.moduli.count
-        let rnsModuliCount = decomposeModuliCount &+ 1
-
-        let keySwitchingContext = context.keySwitchingContexts[target.moduli.count - 1]
-        guard let topKeySwitchingContext = context.keySwitchingContexts.last else {
-            throw HeError.invalidContext(context)
-        }
-        let keySwitchingModuli = keySwitchingContext.reduceModuli
-
-        let keyComponentCount = keySwitchingKey.ciphers[0].polys.count
-        let polys = [PolyRq<Scalar, Eval>](
-            repeating: PolyRq.zero(context: keySwitchingContext),
-            count: keyComponentCount)
-        var ciphertextProd: EvalCiphertext = Ciphertext(context: context,
-                                                        polys: polys,
-                                                        correctionFactor: 1)
-        let targetCoeff = try target.convertToCoeffFormat()
-
-        let keyCiphers = keySwitchingKey.ciphers
-        for rnsIndex in 0..<rnsModuliCount {
-            let keyIndex = rnsIndex == rnsModuliCount &- 1 ? topKeySwitchingContext.moduli.count &- 1 : rnsIndex
-            let keyModulus = keySwitchingModuli[rnsIndex]
-
-            // Use lazy accumulator to minimize modular reductions
-            var accumulator = Array2d(
-                data: [T.DoubleWidth](
-                    repeating: 0,
-                    count: keyComponentCount &* degree),
-                rowCount: keyComponentCount,
-                columnCount: degree)
-
-            for decomposeIndex in 0..<decomposeModuliCount {
-                let qKeyJ = keySwitchingModuli[decomposeIndex]
-                var bufferSlice = targetCoeff.poly(rnsIndex: decomposeIndex)
-                if qKeyJ.modulus > keyModulus.modulus {
-                    for index in bufferSlice.indices {
-                        bufferSlice[index] = keyModulus.reduce(bufferSlice[index])
-                    }
-                }
-
-                try bufferSlice.withUnsafeMutableBufferPointer { bufferPtr in
-                    try topKeySwitchingContext.forwardNtt(
-                        // swiftlint:disable:next force_unwrapping
-                        dataPtr: bufferPtr.baseAddress!,
-                        modulus: keyModulus.modulus)
-                }
-                for (index, poly) in keyCiphers[decomposeIndex].polys.enumerated() {
-                    let accIndex = poly.data.index(row: index, column: 0)
-                    let polyIndex = poly.data.index(row: keyIndex, column: 0)
-                    poly.data.data.withUnsafeBufferPointer { polyPtr in
-                        for columnIndex in 0..<degree {
-                            let prod = bufferSlice[columnIndex]
-                                .multipliedFullWidth(by: polyPtr[polyIndex &+ columnIndex])
-                            // Overflow avoided by `maxLazyProductAccumulationCount()` check during context
-                            // initialization
-                            accumulator[accIndex &+ columnIndex] &+= T.DoubleWidth(prod)
-                        }
-                    }
-                }
-            }
-            let prodIndex = ciphertextProd.polys[0].data.index(row: rnsIndex, column: 0)
-            for rowIndex in ciphertextProd.polys.indices {
-                let accIndex = accumulator.index(row: rowIndex, column: 0)
-                ciphertextProd.polys[rowIndex].data.data.withUnsafeMutableBufferPointer { ciphertextProdPtr in
-                    for columnIndex in 0..<degree {
-                        ciphertextProdPtr[prodIndex &+ columnIndex] = keyModulus
-                            .reduce(accumulator[accIndex &+ columnIndex])
-                    }
-                }
-            }
-        }
+        let polys = try keySwitchingProduct(
+            context: context,
+            target: target.convertToCoeffFormat(),
+            keySwitchingKey: keySwitchingKey)
+        // Moved, so the inverse NTT transforms the polys in place.
+        let ciphertextProd: EvalCiphertext = Ciphertext(context: context, polys: consume polys, correctionFactor: 1)
         var canonicalProd = try ciphertextProd.convertToCanonicalFormat()
         // Drop the special modulus
         try canonicalProd.modSwitchDown()

@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -61,6 +61,40 @@ package struct TestRng: RandomNumberGenerator, PseudoRandomNumberGenerator {
     }
 }
 
+/// SplitMix64, for reproducible pseudo-random test data: every output bit is well mixed, so the standard library's
+/// `random(in:using:)` and friends can draw from it. Not a cryptographic generator.
+///
+/// See Steele, Lea and Flood, "Fast Splittable Pseudorandom Number Generators" (OOPSLA 2014), and Vigna's reference
+/// `splitmix64.c`, whose outputs `UtilTests.seededTestRngKnownAnswers` pins.
+package struct SeededTestRng: RandomNumberGenerator {
+    /// The increment of the state per draw: the golden-ratio gamma, `floor(2^64 / phi)`.
+    private static let increment = TestUtils.spreadingMultiplier64
+    /// The first finalizer multiplier of the reference implementation.
+    private static let firstMixMultiplier: UInt64 = 0xBF58_476D_1CE4_E5B9
+    /// The second finalizer multiplier of the reference implementation.
+    private static let secondMixMultiplier: UInt64 = 0x94D0_49BB_1331_11EB
+
+    /// The state, which every draw advances by `increment`.
+    private var state: UInt64
+
+    /// Creates a generator whose first draw advances `seed`.
+    ///
+    /// - Parameter seed: The initial state.
+    package init(seed: UInt64) {
+        self.state = seed
+    }
+
+    /// Advances the state and returns it, mixed.
+    ///
+    /// - Returns: 64 pseudo-random bits.
+    package mutating func next() -> UInt64 {
+        state &+= Self.increment
+        let first = (state ^ (state >> 30)) &* Self.firstMixMultiplier
+        let second = (first ^ (first >> 27)) &* Self.secondMixMultiplier
+        return second ^ (second >> 31)
+    }
+}
+
 extension [UInt8] {
     /// Initializes a byte array from a base64-encoded string.
     ///
@@ -98,6 +132,10 @@ package enum TestUtils {
     @usableFromInline package static let testPolyDegree = 16
     /// A plaintext modulus suitable for testing.
     @usableFromInline package static let testPlaintextModulus = 1153
+    /// Knuth's 32-bit multiplicative-hash prime, spreads consecutive indices.
+    package static let spreadingMultiplier32: UInt64 = 2_654_435_761
+    /// The 64-bit golden-ratio multiplier, `floor(2^64 / phi)`.
+    package static let spreadingMultiplier64: UInt64 = 0x9E37_79B9_7F4A_7C15
 }
 
 extension TestUtils {

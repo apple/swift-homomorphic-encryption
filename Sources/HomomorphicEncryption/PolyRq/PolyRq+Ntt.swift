@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import ModularArithmetic
+public import ModularArithmetic
 
 extension ScalarType {
     /// Returns whether or not a prime value is a valid NTT modulus.
@@ -115,6 +115,11 @@ struct NttContext<T: ScalarType>: Sendable {
     @usableFromInline let inverseDegreeRootOfUnity: MultiplyConstantModulus<T>
     @usableFromInline let degree: Int
     @usableFromInline let modulus: T
+    /// Whether the SIMD kernel (NEON on arm64, or AVX2 in the `NttAvx2` module with the opt-in `SimdNtt` trait) runs
+    /// this context's transforms.
+    @usableFromInline let usesSimdKernel: Bool
+    /// The SIMD kernel's tables, exactly when `usesSimdKernel` holds.
+    @usableFromInline let simdTables: SelectedSimdNttKernel.Tables?
 
     @inlinable
     init(degree: Int, modulus: T) throws {
@@ -137,7 +142,6 @@ struct NttContext<T: ScalarType>: Sendable {
                 inverseRootOfUnityPowers[previousIdx])
             previousIdx = reverseIdx
         }
-
         self.degree = degree
         self.modulus = modulus
         self.rootOfUnityPowers = MultiplyConstantArrayModulus(
@@ -145,14 +149,18 @@ struct NttContext<T: ScalarType>: Sendable {
             modulus: modulus,
             variableTime: true)
 
-        // Reorder inverse root of unity powers for sequential access in inverse NTT
-        var inverseIdx = 1
+        // Reorder inverse root of unity powers for sequential access in inverse NTT: each stage's twiddles move from
+        // its start in the forward layout to its start in the inverse one. `NttTableLayout` gives both starts, to the
+        // Swift NTT and the SIMD kernels alike.
         var reorderedInverseRootOfUnityPowers = Array(repeating: T(1), count: degree)
-        for m in (0..<degree.log2).reversed().map({ 1 << $0 }) {
-            for i in 0..<m {
-                reorderedInverseRootOfUnityPowers[inverseIdx] = inverseRootOfUnityPowers[m + i]
-                inverseIdx += 1
-            }
+        for distance in (0..<degree.log2).map({ 1 << $0 }) {
+            let forwardStart = NttTableLayout.forwardOffset(degree: degree, distance: distance)
+            let inverseStart = NttTableLayout.inverseOffset(degree: degree, distance: distance)
+            // One twiddle per butterfly group, `degree / (2 * distance)`: the forward start, as the forward layout puts
+            // the stages in order from one twiddle up.
+            let twiddleCount = forwardStart
+            reorderedInverseRootOfUnityPowers[inverseStart..<inverseStart + twiddleCount] =
+                inverseRootOfUnityPowers[forwardStart..<forwardStart + twiddleCount]
         }
         self.inverseRootOfUnityPowers = MultiplyConstantArrayModulus(
             multiplicands: reorderedInverseRootOfUnityPowers,
@@ -169,6 +177,13 @@ struct NttContext<T: ScalarType>: Sendable {
             multiplicand: inverseDegreeRootOfUnity,
             modulus: modulus,
             variableTime: true)
+        let usesSimdKernel = Self.simdKernelApplies(degree: degree, modulus: modulus)
+        self.usesSimdKernel = usesSimdKernel
+        self.simdTables = try usesSimdKernel
+            ? SelectedSimdNttKernel.makeTables(
+                roots: self.rootOfUnityPowers,
+                inverseRoots: self.inverseRootOfUnityPowers)
+            : nil
     }
 }
 
@@ -203,46 +218,73 @@ func forwardButterfly<T: ScalarType>(
     return (xOut, yOut)
 }
 
+extension PolyContext {
+    /// Performs the forward number-theoretic transform (NTT) in this context.
+    /// - Parameter poly: the polynomial to run forward NTT on.
+    /// - Returns: The ``Eval`` representation of the polynomial.
+    /// - Throws: Error upon failure to compute the forward NTT.
+    @inlinable
+    func forwardNtt(poly: consuming PolyRq<T, Coeff>) throws -> PolyRq<T, Eval> {
+        // Identity first: every caller passes the polynomial's own context, so the full comparison never runs.
+        guard self === poly.context || self == poly.context else {
+            throw HeError.polyContextMismatch(got: poly.context, expected: self)
+        }
+        try validateNttModuli()
+        var currentContext: PolyContext<T>? = self
+        while let context = currentContext, let modulus = context.moduli.last {
+            let rowOffset = poly.data.index(row: context.moduli.count - 1, column: 0)
+            try poly.data.data.withUnsafeMutableBufferPointer { dataPtr in
+                // swiftlint:disable:next force_unwrapping
+                try context.forwardNtt(dataPtr: dataPtr.baseAddress! + rowOffset, modulus: modulus)
+            }
+            currentContext = context.next
+        }
+        return PolyRq<T, Eval>(context: self, data: poly.data)
+    }
+}
+
 extension PolyRq where F == Coeff {
     /// Performs the forward number-theoretic transform (NTT).
     /// - Returns: The ``Eval`` representation of the polynomial.
     /// - Throws: Error upon failure to compute the forward NTT.
     @inlinable
     public consuming func forwardNtt() throws -> PolyRq<T, Eval> {
-        try context.validateNttModuli()
-        var currentContext: PolyContext<T>? = context
-        while let context = currentContext, let modulus = context.moduli.last {
-            let rowOffset = data.index(row: context.moduli.count - 1, column: 0)
-            try data.data.withUnsafeMutableBufferPointer { dataPtr in
-                // swiftlint:disable:next force_unwrapping
-                try context.forwardNtt(dataPtr: dataPtr.baseAddress! + rowOffset, modulus: modulus)
-            }
-            currentContext = context.next
-        }
-        return PolyRq<T, Eval>(context: context, data: data)
+        try context.forwardNtt(poly: consume self)
     }
 }
 
-extension PolyContext {
-    /// Performs the forward number-theoretic transform (NTT) on a single modulus.
-    /// - Parameters:
-    ///   - dataPtr: Pointer to the coefficients mod `modulus`.
-    ///   - modulus: Modulus.
-    /// - Throws: Error upon failure to compute the forward NTT.
+extension NttContext {
+    /// Throws unless the transform matches this context, whose tables size the reads of the Swift NTT and the SIMD
+    /// kernel alike.
+    ///
+    /// The check is inlined (two compares) but the throws are out of line: with them inline, the Swift NTT's loops
+    /// compiled differently (more of them, and slower for UInt64).
     @inlinable
-    func forwardNtt(dataPtr: UnsafeMutablePointer<T>, modulus: T) throws {
-        // We modify Harvey's approach <https://arxiv.org/pdf/1205.2926> with delayed modular reduction.
-        var context = self
-        while modulus != context.moduli.last, let nextContext = context.next {
-            context = nextContext
+    func validateTransformArguments(degree: Int, modulus: T) throws {
+        if degree != self.degree || modulus != self.modulus {
+            try throwMismatchedTransformArguments(degree: degree, modulus: modulus)
         }
-        guard modulus == context.moduli.last else {
-            throw HeError.invalidPolyContext(context)
+    }
+
+    /// Throws the error for the first of `degree` and `modulus` that differs from this context's.
+    @usableFromInline
+    @inline(never)
+    func throwMismatchedTransformArguments(degree: Int, modulus: T) throws {
+        guard degree == self.degree else {
+            throw HeError.invalidDegree(degree)
         }
-        guard let nttContext = context.nttContext, let modulusReduceFactor = context.reduceModuli.last
-        else {
-            throw HeError.invalidPolyContext(context)
+        throw HeError.invalidModulus(Int64(modulus))
+    }
+
+    @inlinable
+    func forwardNtt(dataPtr: UnsafeMutablePointer<T>, modulus: T, modulusReduceFactor: Modulus<T>, degree: Int) throws {
+        // Checked on every path, before the SIMD kernel or the Swift loops index the tables by `degree`.
+        try validateTransformArguments(degree: degree, modulus: modulus)
+        if runsOnSimdKernel {
+            try forwardNttOnSimdKernel(dataPtr: dataPtr, modulus: modulus, degree: degree)
+            return
         }
+        let nttContext = self
 
         let n = degree
         let twiceModulus = modulus << 1
@@ -255,6 +297,9 @@ extension PolyContext {
         var lazyReductionCounter = -1 // k
         let maxLazyReductionCounter = T.max / (2 * modulus) - 1 // kMax
 
+        // In both stage helpers `m`, the stage's group count, is also where its twiddles start:
+        // `NttTableLayout.forwardOffset(degree: n, distance: t)`, as `tableLayoutMatchesTables` checks. Calling the
+        // helper here instead keeps `n` live and adds a stack reload to every group's loop.
         func applyFinalStageOp(m: Int, op: (_ x: inout T, _ y: inout T) -> Void) {
             for i in 0..<m {
                 let xIdx = 2 &* i
@@ -326,6 +371,44 @@ extension PolyContext {
     }
 }
 
+extension PolyContext {
+    /// Performs the forward number-theoretic transform (NTT) on a single modulus.
+    /// - Parameters:
+    ///   - dataPtr: Pointer to the coefficients mod `modulus`.
+    ///   - modulus: Modulus.
+    /// - Throws: Error upon failure to compute the forward NTT.
+    @inlinable
+    func forwardNtt(dataPtr: UnsafeMutablePointer<T>, modulus: T) throws {
+        // We modify Harvey's approach <https://arxiv.org/pdf/1205.2926> with delayed modular reduction.
+        var context = self
+        while modulus != context.moduli.last, let nextContext = context.next {
+            context = nextContext
+        }
+        guard modulus == context.moduli.last, let modulusReduceFactor = context.reduceModuli.last else {
+            throw HeError.invalidPolyContext(context)
+        }
+        // Through the found context's own method, which borrows its NTT tables instead of copying them.
+        try context.forwardNttOnLastModulus(dataPtr: dataPtr, modulusReduceFactor: modulusReduceFactor)
+    }
+
+    /// Forward NTT of `dataPtr` mod this context's last modulus.
+    ///
+    /// Called on `self` through the optional, it borrows the shared twiddle tables; through another context's
+    /// reference, the `NttContext` would be copied, a retain and release per table.
+    /// - Throws: ``HeError/invalidPolyContext(_:)-swift.enum.case`` if the context has no moduli or no NTT tables.
+    @inlinable
+    func forwardNttOnLastModulus(dataPtr: UnsafeMutablePointer<T>, modulusReduceFactor: Modulus<T>) throws {
+        guard let modulus = moduli.last, nttContext != nil else {
+            throw HeError.invalidPolyContext(self)
+        }
+        try nttContext?.forwardNtt(
+            dataPtr: dataPtr,
+            modulus: modulus,
+            modulusReduceFactor: modulusReduceFactor,
+            degree: degree)
+    }
+}
+
 /// Computes a lazy inverse NTT butterfly.
 /// - Parameters:
 ///   - x: In `[0, kModulus)`.
@@ -353,144 +436,180 @@ func inverseButterfly<T: ScalarType>(
     return (x, y)
 }
 
-extension PolyRq where F == Eval {
-    /// Performs the inverse number-theoretic transform (NTT).
-    /// - Returns: The ``Coeff`` representation of the polynomial.
-    /// - Throws: Error upon failure to compute the inverse NTT.
+extension NttContext {
     @inlinable
-    public consuming func inverseNtt() throws -> PolyRq<T, Coeff> {
-        try context.validateNttModuli()
-        var currentContext: PolyContext<T>? = context
-        while let context = currentContext {
-            try inverseNtt(using: context)
-            currentContext = context.next
+    func inverseNtt(
+        dataPtr: UnsafeMutablePointer<T>,
+        modulus: T,
+        reduceModulus: Modulus<T>,
+        degree: Int,
+        rowOffset: Int) throws
+    {
+        // Checked on every path, before the SIMD kernel or the Swift loops index the tables by `degree`.
+        try validateTransformArguments(degree: degree, modulus: modulus)
+        if runsOnSimdKernel {
+            try inverseNttOnSimdKernel(dataPtr: dataPtr + rowOffset, modulus: modulus, degree: degree)
+            return
         }
-        return PolyRq<T, Coeff>(context: context, data: data)
-    }
-
-    /// Computes the inverse number-theoretic transform (NTT) on the last modulus in the context.
-    /// - Parameter context: Context whose last modulus to use for the NTT.
-    /// - Throws: Error upon failure to compute the inverse NTT.
-    @inlinable
-    mutating func inverseNtt(using context: PolyContext<T>) throws {
-        // We modify Harvey's approach <https://arxiv.org/pdf/1205.2926> with delayed modular reduction.
-        let moduli = context.moduli
-        guard let modulus = moduli.last else {
-            throw HeError.emptyModulus
-        }
-        let rnsIndex = moduli.count &- 1
-        let n = degree
-
-        let rowOffset = data.rowIndices(row: rnsIndex).first
-        guard let rowOffset, let nttContext = context.nttContext
-        else {
-            throw HeError.invalidPolyContext(context)
-        }
-        let inverseRootOfUnityPowers = nttContext.inverseRootOfUnityPowers
-        let inverseDegree = nttContext.inverseDegree
-        let inverseDegreeRootOfUnity = nttContext.inverseDegreeRootOfUnity
-
         let modulusMultiplesCount = min(degree.log2 &+ 1, modulus.leadingZeroBitCount)
-        let reduceModulus = context.reduceModuli[rnsIndex]
-
-        var rootIdx = 1
         var lazyReductionCounter = -1
-        let nDiv2 = n &>> 1
-        // swiftlint:disable:next closure_body_length
-        data.data.withUnsafeMutableBufferPointer { dataPtr in
-            // swiftlint:disable:next force_unwrapping
-            let dataPtr = dataPtr.baseAddress! + rowOffset
+        let nDiv2 = degree &>> 1
 
-            for log2m in (0..<n.log2).reversed() {
-                let m = 1 &<< log2m
-                let t = n &>> (log2m &+ 1)
-                lazyReductionCounter &+= 1
-                let timeToReduce = lazyReductionCounter == modulusMultiplesCount
-                if timeToReduce {
-                    if m == 1 {
-                        lazyReductionCounter &-= 1
-                    } else {
-                        lazyReductionCounter = 0
+        let dataPtr = dataPtr + rowOffset
+
+        for log2m in (0..<degree.log2).reversed() {
+            let m = 1 &<< log2m
+            let t = degree &>> (log2m &+ 1)
+            let rootIdx = NttTableLayout.inverseOffset(degree: degree, distance: t)
+            lazyReductionCounter &+= 1
+            let timeToReduce = lazyReductionCounter == modulusMultiplesCount
+            if timeToReduce {
+                if m == 1 {
+                    lazyReductionCounter &-= 1
+                } else {
+                    lazyReductionCounter = 0
+                }
+            }
+            let kTimesModulus = modulus &<< lazyReductionCounter
+
+            if m == 1 {
+                // swiftlint:disable:next local_doc_comment
+                /// Final stage, folding in multiplication by n^{-1} and modular reduction
+                func applyOp(_ op: (_ x: inout T, _ y: inout T) -> Void) {
+                    for xIdx in 0..<nDiv2 {
+                        let yIdx = xIdx &+ nDiv2
+                        var x = dataPtr[xIdx]
+                        var y = dataPtr[yIdx]
+                        op(&x, &y)
+                        let tx = x &+ y
+                        let ty = x &+ kTimesModulus &- y
+                        dataPtr[xIdx] = inverseDegree.multiplyMod(tx)
+                        dataPtr[yIdx] = inverseDegreeRootOfUnity.multiplyMod(ty)
                     }
                 }
-                let kTimesModulus = modulus &<< lazyReductionCounter
 
-                if m == 1 {
-                    // swiftlint:disable:next local_doc_comment
-                    /// Final stage, folding in multiplication by n^{-1} and modular reduction
-                    func applyOp(_ op: (_ x: inout T, _ y: inout T) -> Void) {
-                        for xIdx in 0..<nDiv2 {
-                            let yIdx = xIdx &+ nDiv2
-                            var x = dataPtr[xIdx]
-                            var y = dataPtr[yIdx]
-                            op(&x, &y)
-                            let tx = x &+ y
-                            let ty = x &+ kTimesModulus &- y
-                            dataPtr[xIdx] = inverseDegree.multiplyMod(tx)
-                            dataPtr[yIdx] = inverseDegreeRootOfUnity.multiplyMod(ty)
-                        }
+                if timeToReduce {
+                    applyOp { x, y in
+                        x = x.subtractIfExceeds(kTimesModulus)
+                        y = y.subtractIfExceeds(kTimesModulus)
                     }
-
-                    if timeToReduce {
-                        applyOp { x, y in
-                            x = x.subtractIfExceeds(kTimesModulus)
-                            y = y.subtractIfExceeds(kTimesModulus)
-                        }
-                    } else {
-                        applyOp { _, _ in }
+                } else {
+                    applyOp { _, _ in }
+                }
+            } else if t == 1 {
+                func applyOp(_ op: (_ x: inout T, _ y: inout T) -> Void) {
+                    for i in 0..<m {
+                        let inverseRootOfUnity = inverseRootOfUnityPowers[rootIdx &+ i]
+                        let j1 = 2 &* i &* t
+                        var x = dataPtr[j1]
+                        var y = dataPtr[j1 &+ t]
+                        op(&x, &y)
+                        (dataPtr[j1], dataPtr[j1 &+ t]) = inverseButterfly(
+                            x: x,
+                            y: y,
+                            inverseRootOfUnity: inverseRootOfUnity,
+                            kModulus: kTimesModulus)
                     }
-                } else if t == 1 {
-                    func applyOp(_ op: (_ x: inout T, _ y: inout T) -> Void) {
-                        for i in 0..<m {
-                            let inverseRootOfUnity = inverseRootOfUnityPowers[rootIdx &+ i]
-                            let j1 = 2 &* i &* t
-                            var x = dataPtr[j1]
-                            var y = dataPtr[j1 &+ t]
+                }
+                if timeToReduce {
+                    applyOp { x, y in
+                        x = reduceModulus.reduce(x)
+                        y = reduceModulus.reduce(y)
+                    }
+                } else {
+                    applyOp { _, _ in }
+                }
+            } else {
+                @inline(always)
+                func applyOp(_ op: (_ x: inout T, _ y: inout T) -> Void) {
+                    for i in 0..<m {
+                        let inverseRootOfUnity = inverseRootOfUnityPowers[rootIdx &+ i]
+                        let j1 = 2 &* i &* t
+                        for j in j1..<(j1 &+ t) {
+                            var x = dataPtr[j]
+                            var y = dataPtr[j &+ t]
                             op(&x, &y)
-                            (dataPtr[j1], dataPtr[j1 &+ t]) = inverseButterfly(
+                            (dataPtr[j], dataPtr[j &+ t]) = inverseButterfly(
                                 x: x,
                                 y: y,
                                 inverseRootOfUnity: inverseRootOfUnity,
                                 kModulus: kTimesModulus)
                         }
                     }
-                    if timeToReduce {
-                        applyOp { x, y in
-                            x = reduceModulus.reduce(x)
-                            y = reduceModulus.reduce(y)
-                        }
-                    } else {
-                        applyOp { _, _ in }
+                }
+                if timeToReduce {
+                    applyOp { x, y in
+                        x = reduceModulus.reduce(x)
+                        y = reduceModulus.reduce(y)
                     }
                 } else {
-                    @inline(__always)
-                    func applyOp(_ op: (_ x: inout T, _ y: inout T) -> Void) {
-                        for i in 0..<m {
-                            let inverseRootOfUnity = inverseRootOfUnityPowers[rootIdx &+ i]
-                            let j1 = 2 &* i &* t
-                            for j in j1..<(j1 &+ t) {
-                                var x = dataPtr[j]
-                                var y = dataPtr[j &+ t]
-                                op(&x, &y)
-                                (dataPtr[j], dataPtr[j &+ t]) = inverseButterfly(
-                                    x: x,
-                                    y: y,
-                                    inverseRootOfUnity: inverseRootOfUnity,
-                                    kModulus: kTimesModulus)
-                            }
-                        }
-                    }
-                    if timeToReduce {
-                        applyOp { x, y in
-                            x = reduceModulus.reduce(x)
-                            y = reduceModulus.reduce(y)
-                        }
-                    } else {
-                        applyOp { _, _ in }
-                    }
+                    applyOp { _, _ in }
                 }
-                rootIdx &+= m
             }
         }
+    }
+}
+
+extension PolyContext {
+    /// Computes the inverse number-theoretic transform (NTT) on the last modulus in this context.
+    /// - Parameter data:  the raw poly data to run NTT with.
+    /// - Throws: Error upon failure to compute the inverse NTT.
+    @inlinable
+    func inverseNtt(data: inout Array2d<T>) throws {
+        // We modify Harvey's approach <https://arxiv.org/pdf/1205.2926> with delayed modular reduction.
+        guard let modulus = moduli.last else {
+            throw HeError.emptyModulus
+        }
+        let rnsIndex = moduli.count &- 1
+        let n = data.columnCount
+
+        let rowOffset = data.rowIndices(row: rnsIndex).first
+        guard let rowOffset, nttContext != nil
+        else {
+            throw HeError.invalidPolyContext(self)
+        }
+
+        let reduceModulus = reduceModuli[rnsIndex]
+
+        try data.data.withUnsafeMutableBufferPointer { dataPtr in
+            // swiftlint:disable:next force_unwrapping
+            let dataPtr = dataPtr.baseAddress!
+            // Called through the optional, so the shared tables are borrowed, not copied and retained.
+            try nttContext?.inverseNtt(
+                dataPtr: dataPtr,
+                modulus: modulus,
+                reduceModulus: reduceModulus,
+                degree: n,
+                rowOffset: rowOffset)
+        }
+    }
+
+    /// Performs the inverse number-theoretic transform (NTT) in this context.
+    /// - Parameter poly: the polynomial to run inverse NTT on.
+    /// - Returns: The ``Coeff`` representation of the polynomial.
+    /// - Throws: Error upon failure to compute the inverse NTT.
+    @inlinable
+    func inverseNtt(poly: consuming PolyRq<T, Eval>) throws -> PolyRq<T, Coeff> {
+        // Identity first: every caller passes the polynomial's own context, so the full comparison never runs.
+        guard self === poly.context || self == poly.context else {
+            throw HeError.polyContextMismatch(got: poly.context, expected: self)
+        }
+        try validateNttModuli()
+        var currentContext: PolyContext<T>? = self
+        while let context = currentContext {
+            try context.inverseNtt(data: &poly.data)
+            currentContext = context.next
+        }
+        return PolyRq<T, Coeff>(context: self, data: poly.data)
+    }
+}
+
+extension PolyRq where F == Eval {
+    /// Performs the inverse number-theoretic transform (NTT).
+    /// - Returns: The ``Coeff`` representation of the polynomial.
+    /// - Throws: Error upon failure to compute the inverse NTT.
+    @inlinable
+    public consuming func inverseNtt() throws -> PolyRq<T, Coeff> {
+        try context.inverseNtt(poly: consume self)
     }
 }

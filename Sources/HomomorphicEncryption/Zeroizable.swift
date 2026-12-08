@@ -21,6 +21,7 @@ public import Foundation
 /// to erase a secret-carrying local on every exit path from its scope.
 /// - Warning: Erasure scrubs only storage uniquely referenced by the value. If the
 /// storage is shared via copy-on-write, only a private clone is zeroed.
+@usableFromInline
 package protocol Zeroizable {
     /// Overwrites the value's backing storage with zeros.
     mutating func zeroize()
@@ -44,6 +45,18 @@ extension Array: Zeroizable where Element: FixedWidthInteger {
                 return
             }
             HomomorphicEncryption.zeroize(baseAddress, pointer.count)
+        }
+    }
+}
+
+extension Array where Element: Zeroizable {
+    /// Overwrites each element's backing storage with zeros.
+    ///
+    /// Not a ``Zeroizable`` conformance, which would conflict with the one for integer elements above.
+    @inlinable
+    package mutating func zeroize() {
+        for index in indices {
+            self[index].zeroize()
         }
     }
 }

@@ -72,12 +72,6 @@ public struct HashBucket: Equatable {
             self.value = value
         }
 
-        /// Returns the number of bytes in a serialized ``HashBucket`` with `value`.
-        @inlinable
-        static func serializedSize(value: HashBucketValue) -> Int {
-            serializedSize(valueSize: value.count)
-        }
-
         @inlinable
         static func serializedSize(valueSize: Int) -> Int {
             var size = MemoryLayout<KeywordHash>.size
@@ -138,7 +132,13 @@ public struct HashBucket: Equatable {
 
     @inlinable
     init(from cuckooBucket: CuckooBucket) throws {
-        try self.init(slots: cuckooBucket.map(\.keywordValuePair))
+        guard cuckooBucket.count <= Self.maxSlotCount else {
+            throw PirError.invalidHashBucketSlotCount(maxCount: Self.maxSlotCount)
+        }
+        // Reuse each entry's keyword hash rather than hashing the keyword again.
+        self.slots = cuckooBucket.slots.map { entry in
+            HashBucketEntry(keywordHash: entry.keywordHash, value: entry.value)
+        }
     }
 
     @inlinable
@@ -153,11 +153,19 @@ public struct HashBucket: Equatable {
 
     @inlinable
     static func serializedSize(values: some Collection<HashBucketValue>) -> Int {
-        var size = MemoryLayout<UInt8>.size // slot count
-        for value in values {
-            size += HashBucketEntry.serializedSize(value: value)
-        }
-        return size
+        serializedSize(entryCount: values.count, valueByteCount: values.reduce(0) { $0 + $1.count })
+    }
+
+    /// Computes the size of a ``HashBucket`` with `entryCount` entries holding `valueByteCount` bytes of values.
+    /// - Parameters:
+    ///   - entryCount: Number of keyword-value pairs.
+    ///   - valueByteCount: Total number of bytes in the values.
+    /// - Returns: The number of bytes in the serialized ``HashBucket``.
+    @inlinable
+    static func serializedSize(entryCount: Int, valueByteCount: Int) -> Int {
+        MemoryLayout<UInt8>.size // slot count
+            + entryCount * HashBucketEntry.serializedSize(valueSize: 0)
+            + valueByteCount
     }
 
     /// Computes the size of a ``HashBucket`` with a single keyword-value pair.
@@ -170,7 +178,7 @@ public struct HashBucket: Equatable {
 
     @inlinable
     func serializedSize() -> Int {
-        Self.serializedSize(values: slots.map(\.value))
+        Self.serializedSize(entryCount: slots.count, valueByteCount: slots.reduce(0) { $0 + $1.value.count })
     }
 
     @inlinable
@@ -179,7 +187,9 @@ public struct HashBucket: Equatable {
             throw PirError
                 .invalidHashBucketSlotCount(maxCount: Self.maxSlotCount)
         }
-        var data = [UInt8(slots.count)]
+        var data: [UInt8] = []
+        data.reserveCapacity(serializedSize())
+        data.append(UInt8(slots.count))
         for slot in slots {
             data += try slot.serialize()
         }
@@ -219,8 +229,19 @@ enum HashKeyword {
     /// - Returns: An array of indices, which are the possible locations for the `keyword` in a cuckoo hash table.
     @inlinable
     static func hashIndices(keyword: [UInt8], bucketCount: Int, hashFunctionCount: Int) -> [Int] {
-        let keywordHash = hash(keyword: keyword)
+        hashIndices(keywordHash: hash(keyword: keyword), bucketCount: bucketCount, hashFunctionCount: hashFunctionCount)
+    }
+
+    /// Computes unique indices that a keyword hashes to.
+    /// - Parameters:
+    ///   - keywordHash: The hash of the keyword, as returned by ``hash(keyword:)``.
+    ///   - bucketCount: Number of buckets.
+    ///   - hashFunctionCount: number of candidate indices to produce.
+    /// - Returns: An array of indices, which are the possible locations for the keyword in a cuckoo hash table.
+    @inlinable
+    static func hashIndices(keywordHash: KeywordHash, bucketCount: Int, hashFunctionCount: Int) -> [Int] {
         var candidates: [Int] = []
+        candidates.reserveCapacity(hashFunctionCount)
         for _ in 0..<hashFunctionCount {
             var counter = UInt8(0)
             var bucketIndex = indexFromHash(keywordHash: keywordHash, bucketCount: bucketCount, counter: counter)
@@ -242,13 +263,13 @@ enum HashKeyword {
     /// - Returns: a pseudorandom index in range `0..<bucketCount`.
     @inlinable
     static func indexFromHash(keywordHash: KeywordHash, bucketCount: Int, counter: UInt8) -> Int {
-        var hasher = SHA256()
-        let bigEndian = keywordHash.bigEndian
-        withUnsafeBytes(of: bigEndian) { buffer in
-            hasher.update(bufferPointer: buffer)
+        // Hash the big-endian keyword hash followed by the counter in one shot, from a stack buffer, to avoid the
+        // per-call heap allocations of an incremental hasher and a `[counter]` array. Only the 9 meaningful bytes (the
+        // UInt64 at offset 0 and the UInt8 at offset 8) are hashed, never the tuple padding.
+        let digest = withUnsafeBytes(of: (keywordHash.bigEndian, counter)) { buffer in
+            SHA256.hash(data: UnsafeRawBufferPointer(
+                rebasing: buffer[0..<MemoryLayout<KeywordHash>.size + MemoryLayout<UInt8>.size]))
         }
-        hasher.update(data: [counter])
-        let digest = hasher.finalize()
         let hash = digest.withUnsafeBytes { buffer in
             buffer.load(as: UInt64.self)
         }

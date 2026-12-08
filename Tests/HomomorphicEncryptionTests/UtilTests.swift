@@ -18,6 +18,20 @@ import Testing
 
 @Suite
 struct UtilTests {
+    /// The first outputs from fixed seeds match the reference SplitMix64 (Vigna's `splitmix64.c`), pinned so test data
+    /// stays the same across platforms and versions.
+    @Test
+    func seededTestRngKnownAnswers() {
+        var zero = SeededTestRng(seed: 0)
+        #expect((0..<3).map { _ in zero.next() } == [
+            16_294_208_416_658_607_535, 7_960_286_522_194_355_700, 487_617_019_471_545_679,
+        ])
+        var other = SeededTestRng(seed: 12345)
+        #expect((0..<3).map { _ in other.next() } == [
+            2_454_886_589_211_414_944, 3_778_200_017_661_327_597, 2_205_171_434_679_333_405,
+        ])
+    }
+
     @Test
     func allUnique() {
         #expect([Bool]().allUnique())

@@ -398,7 +398,7 @@ public struct ReduceModulus<T: CoreScalarType>: Equatable, Sendable {
 
 /// A modulus for multiplication with a constant.
 public struct MultiplyConstantModulus<T: CoreScalarType>: Equatable, Sendable {
-    @usableFromInline let multiplicand: T
+    @usableFromInline package let multiplicand: T
     public let modulus: T
     public let factor: T
     /// Barrett factor.
@@ -440,9 +440,9 @@ public struct MultiplyConstantModulus<T: CoreScalarType>: Equatable, Sendable {
 
 /// A modulus for multiplication by an array of constants.
 public struct MultiplyConstantArrayModulus<T: CoreScalarType>: Equatable, Sendable {
-    @usableFromInline let multiplicands: [T]
-    @usableFromInline let factors: [T]
-    @usableFromInline let modulus: T
+    @usableFromInline package let multiplicands: [T]
+    @usableFromInline package let factors: [T]
+    @usableFromInline package let modulus: T
 
     @inlinable
     public init(multiplicands: [T], factors: [T], modulus: T) {

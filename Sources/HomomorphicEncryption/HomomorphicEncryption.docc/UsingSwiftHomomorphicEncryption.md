@@ -19,6 +19,20 @@ To use the `HomomorphicEncryption` library, add
 ```
 to your target's dependencies.
 
+You can then add
+```swift
+ import HomomorphicEncryption
+ ```
+to your Swift code to access the functionality in the `HomomorphicEncryption` library.
+
+> Note:
+> If you are using Swift Homomorphic Encryption for research, please cite using the
+> [CITATION.cff](https://github.com/apple/swift-homomorphic-encryption/blob/main/CITATION.cff) file.
+
+### Best Performance
+To get the best performance from Swift Homomorphic Encryption, follow these tips.
+
+#### Cross-module optimization
 > Important:
 > When linking your executable, make sure to set `-cross-module-optimization`.
 > Without this flag, performance of Swift Homomorphic Encryption degrades dramatically,
@@ -32,16 +46,29 @@ to your target's dependencies.
 >    swiftSettings: [.unsafeFlags(["-cross-module-optimization"],
 >       .when(configuration: .release))]
 > )
+> ```
 
-You can then add
+#### Package traits
+Swift Homomorphic Encryption provides an opt-in [package trait](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0450-swiftpm-package-traits.md)
+that improves performance. It is off by default.
+
+Trait | Effect
+------|-------
+`SimdNtt` | Runs the number-theoretic transform (NTT) for 32-bit moduli below 2^30 on the AVX2 kernel, on x86_64 CPUs with AVX2. arm64 builds run the NEON kernel without it.
+
+To enable the trait when depending on Swift Homomorphic Encryption, list it in your `Package.swift`
 ```swift
- import HomomorphicEncryption
- ```
-to your Swift code to access the functionality in the `HomomorphicEncryption` library.
+.package(
+    url: "https://github.com/apple/swift-homomorphic-encryption",
+    from: "tag",
+    traits: ["SimdNtt"]),
+```
 
-> Note:
-> If you are using Swift Homomorphic Encryption for research, please cite using the
-> [CITATION.cff](https://github.com/apple/swift-homomorphic-encryption/blob/main/CITATION.cff) file.
+To enable traits from the command line, pass `--traits` with a comma-separated list before the subcommand. For example, to run the NTT
+benchmarks in `PolyBenchmark` with the AVX2 NTT on x86_64 (see the Benchmarking section of the repository README for setup)
+```sh
+SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_BENCHMARKING=1 swift package --traits SimdNtt benchmark --target PolyBenchmark --filter ".*Ntt.*"
+```
 
 ### Supported Platforms
 Swift Homomorphic Encryption aims to support all of the platforms where Swift is supported.
@@ -54,6 +81,7 @@ The following table maps Swift Homomorphic Encryption package versions to requir
 Package version | Swift version | Xcode version
 ----------------|---------------|-----------------------------------------
 1.1.x           | >= Swift 6.0  | >= Xcode 16.0
+1.2.x           | >= Swift 6.3  | >= Xcode 26.4
 
 ### Source Stability
 Swift Homomorphic Encryption follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html). Source breaking changes to the public API can only land in a new major version, with the following exception:

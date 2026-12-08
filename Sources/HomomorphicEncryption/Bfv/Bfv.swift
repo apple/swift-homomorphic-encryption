@@ -302,45 +302,15 @@ public enum Bfv<T: ScalarType>: HeScheme {
     public static func innerProduct(ciphertexts: some Collection<EvalCiphertext>,
                                     plaintexts: some Collection<EvalPlaintext?>) throws -> EvalCiphertext
     {
-        // Computes accumulator += ciphertext * plaintext
-        func lazyMultiply(
-            ciphertext: EvalCiphertext,
-            plaintext: EvalPlaintext,
-            to accumulator: inout [Array2d<T.DoubleWidth>]) throws
-        {
-            try validateEquality(of: ciphertext.context, and: plaintext.context)
-            guard ciphertext.moduli.count == plaintext.moduli.count else {
-                throw HeError.incompatibleCiphertextAndPlaintext(ciphertext: ciphertext, plaintext: plaintext)
-            }
-            for (polyIndex, ciphertextPoly) in ciphertext.polys.enumerated() {
-                PolyRq.addingLazyProduct(ciphertextPoly, plaintext.poly, to: &accumulator[polyIndex])
-            }
-        }
+        try ciphertexts.bfvInnerProduct(with: plaintexts)
+    }
 
-        precondition(plaintexts.count == ciphertexts.count)
-        guard var result = ciphertexts.first else {
-            preconditionFailure("Empty ciphertexts")
-        }
-        let poly = result.polys[0]
-        let maxProductCount = poly.context.maxLazyProductAccumulationCount()
-        var accumulator = Array(
-            repeating: Array2d(data: Array(repeating: T.DoubleWidth(0), count: poly.data.count),
-                               rowCount: poly.moduli.count, columnCount: poly.degree),
-            count: Bfv.freshCiphertextPolyCount)
-
-        var reduceCount = 0
-        for (ciphertext, plaintext) in zip(ciphertexts, plaintexts) {
-            guard let plaintext else { continue }
-            try lazyMultiply(ciphertext: ciphertext, plaintext: plaintext, to: &accumulator)
-            reduceCount += 1
-            if reduceCount >= maxProductCount {
-                reduceCount = 0
-                reduceInPlace(accumulator: &accumulator, polyContext: result.polyContext())
-            }
-        }
-
-        reduceToCiphertext(accumulator: accumulator, result: &result)
-        return result
+    @inlinable
+    public static func innerProducts(ciphertexts: some Collection<EvalCiphertext>,
+                                     plaintexts: some Collection<EvalPlaintext?>,
+                                     columnCount: Int) throws -> [EvalCiphertext]
+    {
+        try ciphertexts.bfvInnerProducts(with: plaintexts, columnCount: columnCount)
     }
 
     @inlinable

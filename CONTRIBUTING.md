@@ -23,7 +23,7 @@ Look for issues tagged good first issue or help wanted to have an easy path to g
 
 Prerequisites:
 
-* Swift 6.0 or later
+* Swift 6.3 or later
 * [pre-commit](https://pre-commit.com/)
 
 Clone the repository and build:

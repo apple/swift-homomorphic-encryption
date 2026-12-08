@@ -340,6 +340,57 @@ public final class MulPirServer<Scheme: HeScheme>: IndexPirServer {
 }
 
 extension MulPirServer {
+    /// The number of database columns whose inner products are computed together.
+    ///
+    /// Their lazy sums get a 512 KiB budget: 8 columns at degree 4096 with 32-bit moduli, 4 with 64-bit moduli. Tuned
+    /// with consideration for a typical server-class L2 cache.
+    /// - Parameter degree: The polynomial degree.
+    /// - Returns: The number of columns per block, at least 1.
+    @inlinable
+    static func maxFusedColumnCount(degree: Int) -> Int {
+        let fusedSumsBudgetBytes = 512 * 1024
+        let sumsPerColumnBytes = 2 * degree * MemoryLayout<Scheme.Scalar.DoubleWidth>.size
+        return max(1, fusedSumsBudgetBytes / sumsPerColumnBytes)
+    }
+
+    /// Computes the inner product of `expandedDim0Query` with each of the `columnCount` columns of `dataChunk`, in
+    /// blocks of at most `maxFusedColumnCount` columns computed together.
+    /// - Parameters:
+    ///   - expandedDim0Query: The expanded query ciphertexts for the first dimension. Must not be empty.
+    ///   - dataChunk: Exactly `columnCount * expandedDim0Query.count` plaintexts, column after column.
+    ///   - columnCount: Number of columns.
+    ///   - maxFusedColumnCount: Maximum number of columns computed together. Must be positive, or the call throws.
+    /// - Returns: The column inner products in canonical format, in column order.
+    /// - Throws: Error upon failure to compute the inner products.
+    @inlinable
+    static func fusedColumnInnerProducts<DataChunk: Collection<Plaintext<Scheme, Eval>?>>(
+        expandedDim0Query: [Ciphertext<Scheme, Eval>],
+        dataChunk: DataChunk,
+        columnCount: Int,
+        maxFusedColumnCount: Int) throws -> [CanonicalCiphertext]
+        where DataChunk.Index == Int
+    {
+        guard maxFusedColumnCount > 0 else {
+            throw PirError.validationError("Max fused column count \(maxFusedColumnCount), expected positive")
+        }
+        var results: [CanonicalCiphertext] = []
+        results.reserveCapacity(columnCount)
+        for blockStart in stride(from: 0, to: columnCount, by: maxFusedColumnCount) {
+            let blockCount = min(maxFusedColumnCount, columnCount - blockStart)
+            let startIndex = dataChunk.startIndex + expandedDim0Query.count * blockStart
+            let endIndex = startIndex + expandedDim0Query.count * blockCount
+            let products = try Scheme.innerProducts(
+                ciphertexts: expandedDim0Query,
+                plaintexts: dataChunk[startIndex..<endIndex],
+                columnCount: blockCount)
+            // Convert each block right away to bound peak memory.
+            for product in products {
+                try results.append(product.convertToCanonicalFormat())
+            }
+        }
+        return results
+    }
+
     @inlinable
     func computeResponseForOneChunk<
         ExpandedQueries: Collection<CanonicalCiphertext>,
@@ -354,13 +405,25 @@ extension MulPirServer {
         let databaseColumnsCount = perChunkPlaintextCount / parameter.dimensions[0]
         precondition(databaseColumnsCount == 1 || databaseColumnsCount == expandedRemainingQuery.count)
 
-        var startIndex = dataChunk.startIndex
-        var intermediateResults: [CanonicalCiphertext] = try (0..<databaseColumnsCount).map { _ in
-            let endIndex = min(startIndex + expandedDim0Query.count, dataChunk.endIndex)
-            let plaintexts = dataChunk[startIndex..<endIndex]
-            startIndex += expandedDim0Query.count
-            return try expandedDim0Query.innerProduct(plaintexts: plaintexts)
-                .convertToCanonicalFormat()
+        var intermediateResults: [CanonicalCiphertext]
+        // Columns share one pass over each query ciphertext when the chunk holds whole columns.
+        if databaseColumnsCount > 1, !expandedDim0Query.isEmpty,
+           dataChunk.count == expandedDim0Query.count * databaseColumnsCount
+        {
+            intermediateResults = try Self.fusedColumnInnerProducts(
+                expandedDim0Query: expandedDim0Query,
+                dataChunk: dataChunk,
+                columnCount: databaseColumnsCount,
+                maxFusedColumnCount: Self.maxFusedColumnCount(degree: expandedDim0Query[0].degree))
+        } else {
+            var startIndex = dataChunk.startIndex
+            intermediateResults = try (0..<databaseColumnsCount).map { _ in
+                let endIndex = min(startIndex + expandedDim0Query.count, dataChunk.endIndex)
+                let plaintexts = dataChunk[startIndex..<endIndex]
+                startIndex += expandedDim0Query.count
+                return try expandedDim0Query.innerProduct(plaintexts: plaintexts)
+                    .convertToCanonicalFormat()
+            }
         }
         var queryStartingIndex = expandedRemainingQuery.startIndex
         for dimensionSize in parameter.dimensions.dropFirst() {

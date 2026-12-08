@@ -382,6 +382,12 @@ extension PolyRq where F == Coeff {
         guard let qLast = context.moduli.last else {
             throw HeError.emptyModulus
         }
+        if Self.divideRoundKernelApplies(degree: degree, remainingModuli: newContext.moduli) {
+            try divideAndRoundQLastOnKernel(qLast: qLast)
+            data.removeLastRows(1)
+            context = newContext
+            return
+        }
 
         // Add `q_last  >> 1` to change from flooring to rounding
         var dataLast = data.row(context.moduli.count - 1)

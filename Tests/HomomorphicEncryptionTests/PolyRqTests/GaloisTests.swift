@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -96,6 +96,96 @@ struct GaloisTests {
     func applyGalois() throws {
         try testApplyGaloisForType(type: UInt32.self)
         try testApplyGaloisForType(type: UInt64.self)
+    }
+
+    /// The UInt32 Galois kernel, where it runs, matches the UInt64 Swift loop on the same moduli and coefficients:
+    /// every Galois element at small degrees, and at the largest degree the rotation, row-swap and query-expansion
+    /// elements, over one to three rows that include 0 and `q - 1`.
+    @Test
+    func kernelMatchesSwift() throws {
+        // Every power of two from the kernel's lane count to the largest degree whose elements are all cheap to check,
+        // then 4096.
+        let exhaustiveDegree = 64
+        let degrees = (galoisKernelLaneCount.log2...exhaustiveDegree.log2).map { 1 << $0 } + [4096]
+        // A small, a benchmark-sized and the largest modulus size the UInt32 contexts take.
+        let modulusBitCounts = [17, 28, 30]
+        // One generator across all cases, so each case draws fresh values. Fixed so failures reproduce; the value is
+        // arbitrary.
+        let seed: UInt64 = 1
+        var rng = SeededTestRng(seed: seed)
+        for degree in degrees {
+            let allModuli = try UInt32.generatePrimes(
+                significantBitCounts: modulusBitCounts,
+                preferringSmall: false,
+                nttDegree: degree)
+            let elements = degree <= exhaustiveDegree
+                // Every valid element: odd, above 1 (the identity is not a Galois element here) and below 2 * degree.
+                ? Array(stride(from: 3, to: 2 * degree, by: 2))
+                : [3, 5, GaloisElement.swappingRows(degree: degree)] + (0..<degree.log2).map { (degree >> $0) + 1 }
+            for rowCount in 1...allModuli.count {
+                let moduli = Array(allModuli.prefix(rowCount))
+                let values = moduli.flatMap { modulus in
+                    (0..<degree).map { index -> UInt32 in
+                        let pseudoRandom = UInt32.random(in: 0..<modulus, using: &rng)
+                        // Every fourth coefficient is 0 (whose negation must stay 0) and the next is `q - 1`.
+                        return switch index % 4 {
+                        case 0: 0
+                        case 1: modulus - 1
+                        default: pseudoRandom
+                        }
+                    }
+                }
+                let poly32 = try PolyRq<UInt32, Coeff>(
+                    context: PolyContext(degree: degree, moduli: moduli),
+                    data: Array2d(data: values, rowCount: rowCount, columnCount: degree))
+                let poly64 = try PolyRq<UInt64, Coeff>(
+                    context: PolyContext(degree: degree, moduli: moduli.map(UInt64.init)),
+                    data: Array2d(data: values.map(UInt64.init), rowCount: rowCount, columnCount: degree))
+                for element in elements {
+                    #expect(poly32.applyGalois(element: element).data.data.map(UInt64.init)
+                        == poly64.applyGalois(element: element).data.data, "degree \(degree), element \(element)")
+                }
+            }
+        }
+    }
+
+    /// The kernel runs for UInt32 from its lane count on every architecture; UInt64 and smaller degrees keep the Swift
+    /// loop.
+    @Test
+    func kernelApplies() {
+        #expect(PolyRq<UInt32, Coeff>.galoisKernelApplies(degree: galoisKernelLaneCount))
+        #expect(galoisKernelLaneCount == SIMD4<UInt32>.scalarCount)
+        #expect(!PolyRq<UInt32, Coeff>.galoisKernelApplies(degree: galoisKernelLaneCount / 2))
+        #expect(!PolyRq<UInt64, Coeff>.galoisKernelApplies(degree: 4096))
+    }
+
+    /// The kernel's entry point refuses a polynomial it does not take, rather than reinterpreting UInt64 data as
+    /// UInt32 and returning wrong coefficients.
+    @Test
+    func kernelRefusesUInt64() throws {
+        // The largest 28-bit prime that is 1 mod 2 * 4, so an NTT-friendly modulus for the kernel's lane count.
+        let modulus: UInt64 = 268_435_361
+        let context = try PolyContext(degree: galoisKernelLaneCount, moduli: [modulus])
+        #expect(PolyRq<UInt64, Coeff>.zero(context: context).applyGaloisOnKernel(inverseElement: 1) == nil)
+        #expect(try PolyRq<UInt32, Coeff>.zero(context: PolyContext(degree: galoisKernelLaneCount, moduli: [
+            UInt32(modulus),
+        ])).applyGaloisOnKernel(inverseElement: 1) != nil)
+    }
+
+    /// The kernel refuses shapes it cannot index in bounds, so `applyGalois(element:)` falls back to the Swift loop.
+    @Test
+    func kernelRefusesShapes() {
+        let moduli: [UInt32] = [268_435_361]
+        let degree = galoisKernelLaneCount
+        #expect(applyGaloisCoeffSimd([UInt32](repeating: 0, count: degree), degree: degree, inverseElement: 1,
+                                     moduli: moduli) != nil)
+        // Degree below the lane count, not a power of two, and an input count that does not match.
+        #expect(applyGaloisCoeffSimd([0, 0], degree: 2, inverseElement: 1, moduli: moduli) == nil)
+        #expect(applyGaloisCoeffSimd([UInt32](repeating: 0, count: 6), degree: 6, inverseElement: 1,
+                                     moduli: moduli) == nil)
+        #expect(applyGaloisCoeffSimd([UInt32](repeating: 0, count: degree - 1), degree: degree, inverseElement: 1,
+                                     moduli: moduli) == nil)
+        #expect(applyGaloisCoeffSimd([], degree: .max / 2 + 1, inverseElement: 1, moduli: moduli + moduli) == nil)
     }
 
     @Test

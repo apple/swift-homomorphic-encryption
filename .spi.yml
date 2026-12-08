@@ -13,4 +13,4 @@ builder:
         - PrivateInformationRetrievalProtobuf
         - PrivateNearestNeighborSearch
         - PrivateNearestNeighborSearchProtobuf
-      swift_version: 6.0
+      swift_version: 6.3

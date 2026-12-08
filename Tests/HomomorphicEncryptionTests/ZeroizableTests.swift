@@ -33,4 +33,15 @@ struct ZeroizableTests {
         data.zeroize()
         #expect(data == Data(repeating: 0, count: 5))
     }
+
+    @Test
+    func arrayOfZeroizablesZeroize() {
+        var arrays = [Array2d(data: [UInt32](1...6), rowCount: 2, columnCount: 3),
+                      Array2d(data: [UInt32](repeating: .max, count: 6), rowCount: 2, columnCount: 3)]
+        arrays.zeroize()
+        #expect(arrays.allSatisfy { $0.data == [UInt32](repeating: 0, count: 6) })
+        var nested: [[UInt64]] = [[1, 2], [.max, 3, 4]]
+        nested.zeroize()
+        #expect(nested == [[0, 0], [0, 0, 0]])
+    }
 }

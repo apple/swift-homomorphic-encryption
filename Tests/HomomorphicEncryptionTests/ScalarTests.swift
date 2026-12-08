@@ -666,4 +666,32 @@ struct ScalarTests {
         runTest(modulus: Int32(1 << 31 - 63))
         runTest(modulus: Int64(1 << 62))
     }
+
+    /// The double-width product is the full product: UInt32 against UInt64 arithmetic, UInt64 against the high and low
+    /// words of known products at the edges.
+    @Test
+    func multipliedDoubleWidth() {
+        let uint32Edges: [UInt32] = [0, 1, 2, UInt32.max - 1, UInt32.max]
+        for lhs in uint32Edges {
+            for rhs in uint32Edges {
+                #expect(lhs.multipliedDoubleWidth(by: rhs) == UInt64(lhs) * UInt64(rhs))
+            }
+        }
+        // `lhs * rhs = high * 2^64 + low`.
+        struct KnownProduct {
+            let lhs: UInt64, rhs: UInt64, high: UInt64, low: UInt64
+        }
+        let uint64Products = [
+            KnownProduct(lhs: 0, rhs: UInt64.max, high: 0, low: 0),
+            KnownProduct(lhs: 1, rhs: UInt64.max, high: 0, low: UInt64.max),
+            KnownProduct(lhs: 2, rhs: UInt64.max, high: 1, low: UInt64.max - 1),
+            KnownProduct(lhs: UInt64.max, rhs: UInt64.max, high: UInt64.max - 1, low: 1),
+            KnownProduct(lhs: 1 << 32, rhs: 1 << 32, high: 1, low: 0),
+        ]
+        for known in uint64Products {
+            let product = known.lhs.multipliedDoubleWidth(by: known.rhs)
+            #expect(product.high == known.high)
+            #expect(product.low == known.low)
+        }
+    }
 }

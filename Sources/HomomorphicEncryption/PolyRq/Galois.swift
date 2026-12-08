@@ -114,6 +114,14 @@ extension PolyRq where F == Coeff {
     @inlinable
     public func applyGalois(element: Int) -> Self {
         precondition(element.isValidGaloisElement(for: degree))
+        // The kernel gathers output `j` from input `j * element^{-1} mod 2 * degree`. A valid element is odd, so
+        // invertible mod the power of two `2 * degree`; if the kernel cannot run, the Swift loop below does the work.
+        if Self.galoisKernelApplies(degree: degree),
+           let inverse = try? UInt64(element).inverseMod(modulus: UInt64(degree &<< 1), variableTime: true),
+           let output = applyGaloisOnKernel(inverseElement: Int(inverse))
+        {
+            return output
+        }
         var output = self
         for (rnsIndex, modulus) in moduli.enumerated() {
             var iterator = GaloisCoeffIterator(degree: degree, galoisElement: element)

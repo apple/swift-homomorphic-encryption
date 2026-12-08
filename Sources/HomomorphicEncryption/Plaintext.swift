@@ -141,14 +141,17 @@ extension Plaintext {
 
         var poly: PolyRq<Scalar, Coeff> = PolyRq.zero(context: polyContext)
         let tThreshold = rnsTool.tThreshold
-        let sourcePoly = self.poly.poly(rnsIndex: 0)
+        let sourceSpan = self.poly.data.data.span
+        let degree = poly.degree
+        var targetSpan = poly.data.data.mutableSpan
         for (rnsIndex, tIncrement) in rnsTool.tIncrement.enumerated() {
-            for (valueIndex, index) in poly.polyIndices(rnsIndex: rnsIndex).enumerated() {
-                let condition = sourcePoly[valueIndex].constantTimeLessThan(tThreshold)
-                poly[index] = Scalar.constantTimeSelect(
-                    if: condition,
-                    then: sourcePoly[valueIndex],
-                    else: sourcePoly[valueIndex] &+ tIncrement)
+            var row = targetSpan._mutatingExtracting((rnsIndex * degree)..<((rnsIndex + 1) * degree))
+            for index in row.indices {
+                let value = sourceSpan[index]
+                // A mask, not a branch: with optimization this compiles to vector compares and masks, or `csel` and
+                // `cmov`, on arm64 and x86_64. Moduli < 2^(bitWidth - 2) keep the mask exact.
+                let isAtLeastThreshold = (tThreshold &- 1 &- value).constantTimeMostSignificantBit()
+                row[index] = value &+ (tIncrement & isAtLeastThreshold)
             }
         }
         return try Plaintext<Scheme, Eval>(context: context, poly: poly.forwardNtt())
@@ -164,12 +167,12 @@ extension Plaintext {
         }
         let rnsTool = context.getRnsTool(moduliCount: moduli.count)
         var plaintextData = try poly.convertToCoeffFormat().data
+        let tThreshold = rnsTool.tThreshold
+        let tIncrement = rnsTool.tIncrement[0]
         for index in plaintextData.rowIndices(row: 0) {
-            let condition = plaintextData[index].constantTimeGreaterThanOrEqual(rnsTool.tThreshold)
-            plaintextData[index] = Scalar.constantTimeSelect(
-                if: condition,
-                then: plaintextData[index] &- rnsTool.tIncrement[0],
-                else: plaintextData[index])
+            // A mask, not a branch, as in `convertToEvalFormat(moduliCount:)`.
+            let isAtLeastThreshold = (tThreshold &- 1 &- plaintextData[index]).constantTimeMostSignificantBit()
+            plaintextData[index] &-= tIncrement & isAtLeastThreshold
         }
         plaintextData.removeLastRows(plaintextData.rowCount - 1)
         let coeffPoly: PolyRq<Scalar, Coeff> = PolyRq(

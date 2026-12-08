@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -62,7 +62,7 @@ struct HashBucketTests {
     func hashBucketEntrySerializationSize() throws {
         let testBucketEntry = getTestEntry()
         let serialized = try testBucketEntry.serialize()
-        #expect(serialized.count == HashBucket.HashBucketEntry.serializedSize(value: testBucketEntry.value))
+        #expect(serialized.count == HashBucket.HashBucketEntry.serializedSize(valueSize: testBucketEntry.value.count))
     }
 
     @Test
@@ -85,5 +85,54 @@ struct HashBucketTests {
         #expect(bucket.find(keyword: [UInt8]("Hello".utf8)) == [UInt8]("World".utf8))
         #expect(bucket.find(keyword: [UInt8]("Goodbye".utf8)) == [UInt8]("Darkness".utf8))
         #expect(bucket.slots.count == 3)
+    }
+
+    /// Bucket indices are part of the processed database, so hashing must not change: these known answers come from
+    /// the incremental-hasher implementation that the one-shot hash replaced.
+    @Test
+    func indexFromHashKnownAnswers() {
+        struct KnownAnswer {
+            let keywordHash: UInt64
+            let bucketCount: Int
+            let indices: [Int]
+        }
+        let knownAnswers = [
+            KnownAnswer(keywordHash: 0, bucketCount: 1, indices: [0, 0, 0, 0]),
+            KnownAnswer(keywordHash: 1, bucketCount: 7, indices: [2, 5, 5, 1]),
+            KnownAnswer(keywordHash: 0x0123_4567_89AB_CDEF, bucketCount: 1000, indices: [235, 82, 233, 817]),
+            KnownAnswer(keywordHash: .max, bucketCount: 65537, indices: [43681, 23632, 6602, 38394]),
+        ]
+        for answer in knownAnswers {
+            let indices = (0..<4).map { counter in
+                HashKeyword.indexFromHash(
+                    keywordHash: answer.keywordHash,
+                    bucketCount: answer.bucketCount,
+                    counter: UInt8(counter))
+            }
+            #expect(indices == answer.indices, "keyword hash \(answer.keywordHash)")
+        }
+    }
+
+    /// Hashing a keyword, and its candidate indices from either the keyword or its hash, match known answers.
+    @Test
+    func hashIndicesKnownAnswers() {
+        struct KnownAnswer {
+            let keyword: [UInt8]
+            let keywordHash: UInt64
+            let indices: [Int]
+        }
+        let knownAnswers = [
+            KnownAnswer(keyword: [], keywordHash: 1_449_310_910_991_872_227, indices: [4, 43, 33]),
+            KnownAnswer(keyword: [0], keywordHash: 10_987_292_151_339_758_702, indices: [75, 64, 60]),
+            KnownAnswer(keyword: [1, 2, 3], keywordHash: 5_317_555_933_983_313_923, indices: [18, 44, 40]),
+            KnownAnswer(keyword: Array("keyword".utf8), keywordHash: 4_539_553_008_481_522_134, indices: [57, 47, 80]),
+        ]
+        for answer in knownAnswers {
+            #expect(HashKeyword.hash(keyword: answer.keyword) == answer.keywordHash)
+            #expect(HashKeyword.hashIndices(keyword: answer.keyword, bucketCount: 97, hashFunctionCount: 3)
+                == answer.indices)
+            #expect(HashKeyword.hashIndices(keywordHash: answer.keywordHash, bucketCount: 97, hashFunctionCount: 3)
+                == answer.indices)
+        }
     }
 }

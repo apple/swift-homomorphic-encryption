@@ -1,4 +1,4 @@
-// Copyright 2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2025-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -138,6 +138,14 @@ extension HeScheme {
                                          plaintexts: some Collection<EvalPlaintext?>) async throws -> EvalCiphertext
     {
         try innerProduct(ciphertexts: ciphertexts, plaintexts: plaintexts)
+    }
+
+    @inlinable
+    public static func innerProductsAsync(ciphertexts: some Collection<EvalCiphertext>,
+                                          plaintexts: some Collection<EvalPlaintext?>,
+                                          columnCount: Int) async throws -> [EvalCiphertext]
+    {
+        try innerProducts(ciphertexts: ciphertexts, plaintexts: plaintexts, columnCount: columnCount)
     }
 
     @inlinable

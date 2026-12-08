@@ -141,13 +141,63 @@ public struct CuckooTableConfig: Hashable, Codable, Sendable {
 @usableFromInline
 struct CuckooBucketEntry {
     @usableFromInline let keywordValuePair: KeywordValuePair
+    /// Hash of the keyword. Computed once, so it isn't recomputed on every insertion attempt or serialization.
+    @usableFromInline let keywordHash: HashKeyword.KeywordHash
+    /// Candidate bucket indices, one per hash function, for a table with `candidateBucketCount` buckets per table.
+    @usableFromInline let candidateIndices: [Int]
+    @usableFromInline let candidateBucketCount: Int
 
     @usableFromInline var keyword: KeywordValuePair.Keyword { keywordValuePair.keyword }
-    var value: KeywordValuePair.Value { keywordValuePair.value }
+    @usableFromInline var value: KeywordValuePair.Value { keywordValuePair.value }
 
     @inlinable
-    init(keywordValuePair: KeywordValuePair) {
+    init(keywordValuePair: KeywordValuePair, bucketCount: Int, hashFunctionCount: Int) {
+        self.init(
+            keywordValuePair: keywordValuePair,
+            keywordHash: HashKeyword.hash(keyword: keywordValuePair.keyword),
+            bucketCount: bucketCount,
+            hashFunctionCount: hashFunctionCount)
+    }
+
+    @inlinable
+    init(
+        keywordValuePair: KeywordValuePair,
+        keywordHash: HashKeyword.KeywordHash,
+        bucketCount: Int,
+        hashFunctionCount: Int)
+    {
         self.keywordValuePair = keywordValuePair
+        self.keywordHash = keywordHash
+        self.candidateBucketCount = bucketCount
+        self.candidateIndices = HashKeyword.hashIndices(
+            keywordHash: keywordHash,
+            bucketCount: bucketCount,
+            hashFunctionCount: hashFunctionCount)
+    }
+
+    /// Returns the candidate bucket indices for a table with `bucketCount` buckets per table.
+    @inlinable
+    func indices(bucketCount: Int, hashFunctionCount: Int) -> [Int] {
+        if bucketCount == candidateBucketCount, hashFunctionCount == candidateIndices.count {
+            return candidateIndices
+        }
+        return HashKeyword.hashIndices(
+            keywordHash: keywordHash,
+            bucketCount: bucketCount,
+            hashFunctionCount: hashFunctionCount)
+    }
+
+    /// Returns the entry with candidate indices for a table with `bucketCount` buckets per table.
+    @inlinable
+    func rehomed(bucketCount: Int, hashFunctionCount: Int) -> Self {
+        if bucketCount == candidateBucketCount, hashFunctionCount == candidateIndices.count {
+            return self
+        }
+        return Self(
+            keywordValuePair: keywordValuePair,
+            keywordHash: keywordHash,
+            bucketCount: bucketCount,
+            hashFunctionCount: hashFunctionCount)
     }
 }
 
@@ -175,21 +225,31 @@ struct CuckooBucket {
         try HashBucket(from: self).serialize()
     }
 
+    /// Returns the total number of value bytes in `slots`.
+    ///
+    /// - Complexity: O(`slots.count`).
+    @inlinable
+    func valueByteCount() -> Int {
+        slots.reduce(0) { $0 + $1.value.count }
+    }
+
     @inlinable
     func canInsert(value: KeywordValuePair.Value, with config: CuckooTableConfig) -> Bool {
         let hasSlots = slots.count < config.slotCount
-        return hasSlots && HashBucket.serializedSize(values: values + [value]) <= config.maxSerializedBucketSize
+        return hasSlots && HashBucket.serializedSize(
+            entryCount: slots.count + 1,
+            valueByteCount: valueByteCount() + value.count) <= config.maxSerializedBucketSize
     }
 
     /// Returns the indices at which `newValue` can be swapped.
     @inlinable
     func swapIndices(newValue: KeywordValuePair.Value, with config: CuckooTableConfig) -> [Int] {
-        let currentValues = values
-        // Loop over prefixes that include `newValue` but omit a single existing value
-        let concatenated = currentValues + [newValue] + currentValues
-        return (0..<values.count).filter { swapIndex in
-            let prefix = concatenated[(swapIndex + 1)..<(swapIndex + 1 + values.count)]
-            return HashBucket.serializedSize(values: prefix) <= config.maxSerializedBucketSize
+        // Swapping out the slot at `swapIndex` leaves every other value plus `newValue`.
+        let currentValueByteCount = valueByteCount()
+        return slots.indices.filter { swapIndex in
+            let swappedValueByteCount = currentValueByteCount - slots[swapIndex].value.count + newValue.count
+            return HashBucket.serializedSize(entryCount: slots.count, valueByteCount: swappedValueByteCount)
+                <= config.maxSerializedBucketSize
         }
     }
 }
@@ -361,64 +421,63 @@ public struct CuckooTable {
                 because the resulting hashbucket would be larger than 'maxSerializedBucketSize'.
                 """)
         }
-        guard let keywordValuePair = insertLoop(
+        let entry = CuckooBucketEntry(
             keywordValuePair: keywordValuePair,
-            remainingEvictionCount: config.maxEvictionCount)
-        else {
+            bucketCount: bucketsPerTable,
+            hashFunctionCount: config.hashFunctionCount)
+        guard let unplaced = insertLoop(entry: entry, remainingEvictionCount: config.maxEvictionCount) else {
             return
         }
-        try expand(inserting: keywordValuePair)
+        try expand(inserting: unplaced)
     }
 
     /// Iterates rather than recursing, and never expands the table, so the work per call is bounded by
-    /// `remainingEvictionCount` regardless of how often the table has expanded. Returns the pair left without a
+    /// `remainingEvictionCount` regardless of how often the table has expanded. Returns the entry left without a
     /// bucket, which is no longer in the table, or `nil` on success.
     @inlinable
-    mutating func insertLoop(keywordValuePair: KeywordValuePair, remainingEvictionCount: Int) -> KeywordValuePair? {
-        var keywordValuePair = keywordValuePair
+    mutating func insertLoop(entry: CuckooBucketEntry, remainingEvictionCount: Int) -> CuckooBucketEntry? {
+        var entry = entry
         var remainingEvictionCount = remainingEvictionCount
         while true {
-            let keywordHashIndices = HashKeyword.hashIndices(
-                keyword: keywordValuePair.keyword,
+            let keywordHashIndices = entry.indices(
                 bucketCount: bucketsPerTable,
                 hashFunctionCount: config.hashFunctionCount).enumerated()
 
             // return if the keyword already exists
             for (tableIndex, hashIndex) in keywordHashIndices
                 where buckets[index(tableIndex: tableIndex, index: hashIndex)]
-                .contains(where: { existingPair in existingPair.keyword == keywordValuePair.keyword })
+                .contains(where: { existing in existing.keyword == entry.keyword })
             {
                 return nil
             }
 
-            let cuckooBucketEntry = CuckooBucketEntry(keywordValuePair: keywordValuePair)
             // try to insert if there is an empty slot
             for (tableIndex, hashIndex) in keywordHashIndices
                 where buckets[index(tableIndex: tableIndex, index: hashIndex)].canInsert(
-                    value: keywordValuePair.value,
+                    value: entry.value,
                     with: config)
             {
-                buckets[index(tableIndex: tableIndex, index: hashIndex)].append(cuckooBucketEntry)
+                buckets[index(tableIndex: tableIndex, index: hashIndex)].append(entry)
                 return nil
             }
 
             guard remainingEvictionCount > 0 else {
-                return keywordValuePair
+                return entry
             }
             // try to evict if it's full
             let evictIndices = keywordHashIndices.flatMap { tableIndex, bucketIndex in
                 let actualIndex = index(tableIndex: tableIndex, index: bucketIndex)
-                return buckets[actualIndex].swapIndices(newValue: keywordValuePair.value, with: config)
+                return buckets[actualIndex].swapIndices(newValue: entry.value, with: config)
                     .map { evictIndexInBucket in
                         EvictIndex(bucketIndex: actualIndex, evictIndexInBucket: evictIndexInBucket)
                     }
             }
             guard let evictIndex = evictIndices.randomElement(using: &rng) else {
-                return keywordValuePair
+                return entry
             }
-            let evictedKeywordValuePair = buckets[evictIndex.bucketIndex][evictIndex.evictIndexInBucket]
-            buckets[evictIndex.bucketIndex][evictIndex.evictIndexInBucket] = cuckooBucketEntry
-            keywordValuePair = evictedKeywordValuePair.keywordValuePair
+            let evicted = buckets[evictIndex.bucketIndex][evictIndex.evictIndexInBucket]
+            buckets[evictIndex.bucketIndex][evictIndex.evictIndexInBucket] = entry
+            entry = evicted
             remainingEvictionCount -= 1
         }
     }
@@ -428,34 +487,39 @@ public struct CuckooTable {
         tableCount == 1 ? index : tableIndex * bucketsPerTable + index
     }
 
-    /// Each attempt rebuilds the table from scratch using only bounded evictions. If any pair is left without a
+    /// Each attempt rebuilds the table from scratch using only bounded evictions. If any entry is left without a
     /// bucket, the table grows again and the rebuild restarts, so expansions never nest.
     @inlinable
-    mutating func expand(inserting keywordValuePair: KeywordValuePair) throws {
+    mutating func expand(inserting entry: CuckooBucketEntry) throws {
         guard case let .allowExpansion(expansionFactor: expansionFactor, _) = config.bucketCount else {
             throw PirError
                 .failedToConstructCuckooTable(
                     """
-                    Unable to insert value with keyword \(keywordValuePair.keyword) \
+                    Unable to insert value with keyword \(entry.keyword) \
                     into table with \(entryCount) entries. \
                     Consider setting `allowExpansion` or increasing `bucketCount`.
                     """)
         }
         try onEvent(Event.expandingTable(self))
-        let keywordValuePairs = buckets.flatMap { bucket in bucket.map(\.keywordValuePair) } + [keywordValuePair]
+        let entries = buckets.flatMap(\.slots) + [entry]
         var bucketCount = buckets.count
         repeat {
             bucketCount = Int(ceil(Double(bucketCount) * expansionFactor))
                 .nextMultiple(of: tableCount, variableTime: true)
-        } while !rebuild(bucketCount: bucketCount, inserting: keywordValuePairs)
+        } while !rebuild(bucketCount: bucketCount, inserting: entries)
         try onEvent(Event.finishedExpandingTable(self))
     }
 
     @inlinable
-    mutating func rebuild(bucketCount: Int, inserting keywordValuePairs: [KeywordValuePair]) -> Bool {
+    mutating func rebuild(bucketCount: Int, inserting entries: [CuckooBucketEntry]) -> Bool {
         buckets = Array(repeating: CuckooBucket(), count: bucketCount)
-        return keywordValuePairs.allSatisfy { keywordValuePair in
-            insertLoop(keywordValuePair: keywordValuePair, remainingEvictionCount: config.maxEvictionCount) == nil
+        // Compute each entry's candidate indices for the new size once, reusing its keyword hash.
+        let bucketsPerTable = bucketsPerTable
+        let hashFunctionCount = config.hashFunctionCount
+        return entries.allSatisfy { entry in
+            insertLoop(
+                entry: entry.rehomed(bucketCount: bucketsPerTable, hashFunctionCount: hashFunctionCount),
+                remainingEvictionCount: config.maxEvictionCount) == nil
         }
     }
 

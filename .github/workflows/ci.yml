@@ -157,7 +157,7 @@ jobs:
         run: |
           ci/install-lockwood-swiftformat.sh
       - name: Run SwiftFormat
-        run: /tmp/swiftformat/SwiftFormat/.build/release/swiftformat --strict .
+        run: /tmp/swiftformat/SwiftFormat/.build/release/swiftformat --lint .
   check-doc-comments:
     timeout-minutes: 5
     runs-on: ubuntu-latest

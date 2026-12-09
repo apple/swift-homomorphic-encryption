@@ -46,16 +46,20 @@ extension PrivateNearestNeighborSearchUtil {
                 let plaintext: Plaintext<Scheme, Coeff> = try context.encode(
                     values: values,
                     format: EncodeFormat.coefficient)
-                #expect(throws: Never.self) { try PlaintextMatrix<Scheme, Coeff>(
-                    dimensions: dims,
-                    packing: packing,
-                    plaintexts: [plaintext, plaintext]) }
+                #expect(throws: Never.self) {
+                    try PlaintextMatrix<Scheme, Coeff>(
+                        dimensions: dims,
+                        packing: packing,
+                        plaintexts: [plaintext, plaintext])
+                }
 
                 // Not enough plaintexts
-                #expect(throws: (any Error).self) { try PlaintextMatrix<Scheme, Coeff>(
-                    dimensions: dims,
-                    packing: packing,
-                    plaintexts: []) }
+                #expect(throws: (any Error).self) {
+                    try PlaintextMatrix<Scheme, Coeff>(
+                        dimensions: dims,
+                        packing: packing,
+                        plaintexts: [])
+                }
                 // Plaintexts from different contexts
                 do {
                     let diffRlweParams = rlweParams == PredefinedRlweParameters
@@ -69,10 +73,12 @@ extension PrivateNearestNeighborSearchUtil {
                     let diffPlaintext: Scheme.CoeffPlaintext = try diffContext.encode(
                         values: diffValues,
                         format: EncodeFormat.coefficient)
-                    #expect(throws: (any Error).self) { try PlaintextMatrix<Scheme, Coeff>(
-                        dimensions: dims,
-                        packing: packing,
-                        plaintexts: [plaintext, diffPlaintext]) }
+                    #expect(throws: (any Error).self) {
+                        try PlaintextMatrix<Scheme, Coeff>(
+                            dimensions: dims,
+                            packing: packing,
+                            plaintexts: [plaintext, diffPlaintext])
+                    }
                 }
             }
             for rlweParams in PredefinedRlweParameters.allCases where rlweParams.supportsScalar(Scheme.Scalar.self) {
@@ -96,20 +102,24 @@ extension PrivateNearestNeighborSearchUtil {
             // Wrong number of values
             do {
                 let wrongDims = try MatrixDimensions((rowCount, columnCount + 1))
-                #expect(throws: (any Error).self) { try PlaintextMatrix<Scheme, Coeff>(
-                    context: context,
-                    dimensions: wrongDims,
-                    packing: packing,
-                    values: values) }
+                #expect(throws: (any Error).self) {
+                    try PlaintextMatrix<Scheme, Coeff>(
+                        context: context,
+                        dimensions: wrongDims,
+                        packing: packing,
+                        values: values)
+                }
             }
             // Too many columns
             do {
                 let dims = try MatrixDimensions((rowCount, columnCount + 1))
-                #expect(throws: (any Error).self) { try PlaintextMatrix<Scheme, Coeff>(
-                    context: context,
-                    dimensions: dims,
-                    packing: packing,
-                    values: values) }
+                #expect(throws: (any Error).self) {
+                    try PlaintextMatrix<Scheme, Coeff>(
+                        context: context,
+                        dimensions: dims,
+                        packing: packing,
+                        values: values)
+                }
             }
         }
 

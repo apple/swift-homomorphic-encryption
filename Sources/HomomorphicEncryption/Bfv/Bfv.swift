@@ -160,13 +160,13 @@ public enum Bfv<T: ScalarType>: HeScheme {
     public static func applyGalois(
         ciphertext: inout CanonicalCiphertext,
         element: Int,
-        using evaluationKey: EvaluationKey<Bfv<T>>) throws
+        using key: EvaluationKey<Bfv<T>>) throws
     {
         precondition(ciphertext.polys.count == 2, "ciphertext must have two polys when applying galois")
         precondition(
             ciphertext.correctionFactor == 1,
             "BFV Galois automorphisms not implemented for correction factor not equal to 1")
-        guard let galoisKey = evaluationKey.galoisKey else {
+        guard let galoisKey = key.galoisKey else {
             throw HeError.missingGaloisKey
         }
         guard let keySwitchingKey = galoisKey.keys[element] else {

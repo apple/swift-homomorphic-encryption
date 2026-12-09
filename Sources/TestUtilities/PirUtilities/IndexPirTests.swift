@@ -1,4 +1,4 @@
-// Copyright 2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2025-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,106 +19,6 @@ import Testing
 extension PirTestUtils {
     /// IndexPir tests.
     public enum IndexPirTests {
-        /// Testing client configuration.
-        @inlinable
-        func generateParameter() throws {
-            let context: Context<Bfv<UInt64>> = try TestUtils.getTestContext()
-            // unevenDimensions: false
-            do {
-                let config = try IndexPirConfig(entryCount: 16,
-                                                entrySizeInBytes: context.bytesPerPlaintext,
-                                                dimensionCount: 2,
-                                                batchSize: 1,
-                                                unevenDimensions: false,
-                                                keyCompression: .noCompression)
-                let parameter = MulPir.generateParameter(config: config, with: context)
-                #expect(parameter.dimensions == [4, 4])
-            }
-            do {
-                let config = try IndexPirConfig(entryCount: 10,
-                                                entrySizeInBytes: context.bytesPerPlaintext,
-                                                dimensionCount: 2,
-                                                batchSize: 2,
-                                                unevenDimensions: false,
-                                                keyCompression: .noCompression)
-                let parameter = MulPir.generateParameter(config: config, with: context)
-                #expect(parameter.dimensions == [4, 3])
-            }
-            // unevenDimensions: true
-            do {
-                let config = try IndexPirConfig(entryCount: 15,
-                                                entrySizeInBytes: context.bytesPerPlaintext,
-                                                dimensionCount: 2,
-                                                batchSize: 1,
-                                                unevenDimensions: true,
-                                                keyCompression: .noCompression)
-                let parameter = MulPir.generateParameter(config: config, with: context)
-                #expect(parameter.dimensions == [5, 3])
-            }
-            do {
-                let config = try IndexPirConfig(entryCount: 15,
-                                                entrySizeInBytes: context.bytesPerPlaintext,
-                                                dimensionCount: 2,
-                                                batchSize: 2,
-                                                unevenDimensions: true,
-                                                keyCompression: .noCompression)
-                let parameter = MulPir.generateParameter(config: config, with: context)
-                #expect(parameter.dimensions == [5, 3])
-            }
-            do {
-                let config = try IndexPirConfig(entryCount: 17,
-                                                entrySizeInBytes: context.bytesPerPlaintext,
-                                                dimensionCount: 2,
-                                                batchSize: 2,
-                                                unevenDimensions: true,
-                                                keyCompression: .noCompression)
-                let parameter = MulPir.generateParameter(config: config, with: context)
-                #expect(parameter.dimensions == [9, 2])
-            }
-            // no key compression
-            do {
-                let config = try IndexPirConfig(entryCount: 100,
-                                                entrySizeInBytes: context.bytesPerPlaintext,
-                                                dimensionCount: 2,
-                                                batchSize: 2,
-                                                unevenDimensions: true,
-                                                keyCompression: .noCompression)
-                let parameter = MulPir.generateParameter(config: config, with: context)
-                let evalKeyConfig = EvaluationKeyConfig(
-                    galoisElements: [3, 5, 9, 17],
-                    hasRelinearizationKey: true)
-                #expect(parameter.evaluationKeyConfig == evalKeyConfig)
-            }
-            // hybrid key compression
-            do {
-                let config = try IndexPirConfig(entryCount: 100,
-                                                entrySizeInBytes: context.bytesPerPlaintext,
-                                                dimensionCount: 2,
-                                                batchSize: 2,
-                                                unevenDimensions: true,
-                                                keyCompression: .hybridCompression)
-                let parameter = MulPir.generateParameter(config: config, with: context)
-                let evalKeyConfig = EvaluationKeyConfig(
-                    galoisElements: [3, 5, 9, 17],
-                    hasRelinearizationKey: true)
-                #expect(parameter.evaluationKeyConfig == evalKeyConfig)
-            }
-            // max key compression
-            do {
-                let config = try IndexPirConfig(entryCount: 100,
-                                                entrySizeInBytes: context.bytesPerPlaintext,
-                                                dimensionCount: 2,
-                                                batchSize: 2,
-                                                unevenDimensions: true,
-                                                keyCompression: .maxCompression)
-                let parameter = MulPir.generateParameter(config: config, with: context)
-                let evalKeyConfig = EvaluationKeyConfig(
-                    galoisElements: [3, 5, 9],
-                    hasRelinearizationKey: true)
-                #expect(parameter.evaluationKeyConfig == evalKeyConfig)
-            }
-        }
-
         @inlinable
         static func indexPirTestForParameter<Server: IndexPirServer, Client: IndexPirClient>(
             server _: Server.Type,

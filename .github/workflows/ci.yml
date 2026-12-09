@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 # Keep versions in sync with README
 env:
-  SWIFTLINT_VERSION: 0.58.2
+  SWIFTLINT_VERSION: 0.65.1
   SWIFTFORMAT_VERSION: 0.55.5
 jobs:
   soundness:

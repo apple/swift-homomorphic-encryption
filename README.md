@@ -192,7 +192,7 @@ Developing Swift Homomorphic Encryption requires:
 * [pre-commit](https://pre-commit.com)
 * [swift-format](https://github.com/swiftlang/swift-format), 600.0.0
 * [swift-protobuf](https://github.com/apple/swift-protobuf), 1.31.1
-* [SwiftLint](https://github.com/realm/SwiftLint), 0.58.2
+* [SwiftLint](https://github.com/realm/SwiftLint), 0.65.1
 
 ### Building
 You can build Swift Homomorphic Encryption either via Xcode or via command line in a terminal.

@@ -214,12 +214,11 @@ func bfvLazyProductTerms<Scalar: ScalarType>(
             continue
         }
         // Read the plaintext's fields through the subscript, not a bound copy.
-        if plaintexts[plaintextIndex]?.context !== validatedContext
-            || plaintexts[plaintextIndex]?.poly.context !== validatedPolyContext
-            || plaintexts[plaintextIndex]?.poly.data.rowCount != rowCount
-            || plaintexts[plaintextIndex]?.poly.data.columnCount != columnCount,
-           let plaintext = plaintexts[plaintextIndex]
-        {
+        let needsValidation = plaintexts[plaintextIndex]?.context !== validatedContext ||
+            plaintexts[plaintextIndex]?.poly.context !== validatedPolyContext ||
+            plaintexts[plaintextIndex]?.poly.data.rowCount != rowCount ||
+            plaintexts[plaintextIndex]?.poly.data.columnCount != columnCount
+        if needsValidation, let plaintext = plaintexts[plaintextIndex] {
             try validateBfvPlaintextProduct(reference, plaintext)
             // Thrown, not trapped: the plaintexts may come from a database processed apart from the query.
             for poly in reference.polys.prefix(Bfv<Scalar>.freshCiphertextPolyCount) {

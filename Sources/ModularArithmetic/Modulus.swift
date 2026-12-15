@@ -345,6 +345,9 @@ public struct ReduceModulus<T: CoreScalarType>: Equatable, Sendable {
     /// where `x = (x_{n + gamma - 1, ...., x_0)_2``, and modulus `p = (p_{n - 1}, ..., p_0)_2`, `p_{n-1} != 0`, and
     /// `gamma <= n`.
     /// For `beta = -2` and `\alpha >= \gamma + 1`, we need just a single conditional subtraction.
+    /// Here, `alpha = T.bitWidth - 2` and `gamma = n`, so the single subtraction suffices for `n <= T.bitWidth - 3`.
+    /// For the largest valid modulus size, `n = T.bitWidth - 2`, we have `alpha = gamma`, the quotient estimate can be
+    /// too small by up to 2, and a second conditional subtraction is required.
     @inlinable
     public func reduceProduct(_ x: T.DoubleWidth) -> T {
         assert(x < T.DoubleWidth(modulus.multipliedFullWidth(by: modulus)))
@@ -356,7 +359,9 @@ public struct ReduceModulus<T: CoreScalarType>: Equatable, Sendable {
         assert(xShift.high == 0)
         let qHat = xShift.low.multipliedFullWidth(by: factor.low).high
         let z = x.low &- qHat &* modulus
-        return z.subtractIfExceeds(modulus)
+        // `z` is in `[0, 3p)` when `n == T.bitWidth - 2`.
+        // Both subtractions are valid since `p < 2^(T.bitWidth - 2)`.
+        return z.subtractIfExceeds(modulus).subtractIfExceeds(modulus)
     }
 
     /// Performs modular multiplication with modulus `p`.

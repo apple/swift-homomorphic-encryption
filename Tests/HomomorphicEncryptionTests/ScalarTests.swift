@@ -167,6 +167,11 @@ struct ScalarTests {
 
         let primes1k: Int = (1..<UInt32(1000)).count { $0.isPrime(variableTime: true) }
         #expect(primes1k == 168)
+
+        // Primes with the largest valid modulus sizes, `T.bitWidth - 2` bits.
+        #expect(UInt32(1073711297).isPrime(variableTime: true))
+        #expect(UInt64(4375544780062670849).isPrime(variableTime: true))
+        #expect(UInt64(4527538637123332097).isPrime(variableTime: true))
     }
 
     @Test
@@ -359,6 +364,36 @@ struct ScalarTests {
         }
         runReduceModulusSquaredTest(UInt32.self)
         runReduceModulusSquaredTest(UInt64.self)
+    }
+
+    @Test
+    func reduceModulusSquaredLargestModulus() {
+        func check<T: ScalarType>(modulus p: T, _ x: T, _ y: T) {
+            let modulus = ReduceModulus(
+                modulus: p,
+                bound: ReduceModulus.InputBound.ModulusSquared,
+                variableTime: true)
+            let prod = T.DoubleWidth(x.multipliedFullWidth(by: y))
+            #expect(modulus.reduceProduct(prod) == x.multiplyMod(y, modulus: p, variableTime: true))
+        }
+
+        // `reduceProduct` needs two conditional subtractions for moduli with `T.bitWidth - 2` significant bits.
+        check(modulus: UInt32(1073711297), 1073711052, 1073711041)
+        check(modulus: UInt64(4484553993420527617), 4359445152167441004, 4430314764098509537)
+
+        func runLargestModulusTest<T: ScalarType>(_: T.Type) {
+            let bitCount = T.bitWidth - 2
+            for _ in 0..<1000 {
+                let p = T.random(in: (T(1) << (bitCount - 1))..<(T(1) << bitCount))
+                for _ in 0..<100 {
+                    let x = p - 1 - T.random(in: 0..<256)
+                    let y = p - 1 - T.random(in: 0..<256)
+                    check(modulus: p, x, y)
+                }
+            }
+        }
+        runLargestModulusTest(UInt32.self)
+        runLargestModulusTest(UInt64.self)
     }
 
     @Test

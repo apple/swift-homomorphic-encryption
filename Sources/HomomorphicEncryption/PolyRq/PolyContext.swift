@@ -52,20 +52,16 @@ public final class PolyContext<T: ScalarType>: Sendable {
             // For convenience, we instead check a slightly stronger condition, that
             // additionally restricts an even modulus to be a power of two. This unnecessarily forbids,
             // 6, e.g., from being in the RNS base.
-            guard modulus.isPrime(variableTime: true) || modulus.isPowerOfTwo else {
-                throw HeError.invalidModulus(Int64(modulus))
-            }
-            guard (1...Modulus<T>.max).contains(modulus) else {
+            guard modulus.isPrime(variableTime: true) || modulus.isPowerOfTwo,
+                  (1...Modulus<T>.max).contains(modulus)
+            else {
                 throw HeError.invalidModulus(Int64(modulus))
             }
         }
         let powerOfTwoModuli = moduli.filter { modulus in
             modulus.isPowerOfTwo
         }
-        guard powerOfTwoModuli.count <= 1 else {
-            throw HeError.coprimeModuli(moduli: moduli.map { Int64($0) })
-        }
-        guard moduli.allUnique() else {
+        guard powerOfTwoModuli.count <= 1, moduli.allUnique() else {
             throw HeError.coprimeModuli(moduli: moduli.map { Int64($0) })
         }
         guard let lastModulus = moduli.last else {
@@ -113,12 +109,10 @@ public final class PolyContext<T: ScalarType>: Sendable {
             precondition(nttContext.degree == degree, "Wrong degree in _NttContext")
             precondition(nttContext.modulus == qLast, "Wrong modulus in _NttContext")
             self.nttContext = nttContext
+        } else if !qLast.isPowerOfTwo, qLast.isNttModulus(for: degree) {
+            self.nttContext = try _NttContext(degree: degree, modulus: qLast)
         } else {
-            if !qLast.isPowerOfTwo, qLast.isNttModulus(for: degree) {
-                self.nttContext = try _NttContext(degree: degree, modulus: qLast)
-            } else {
-                self.nttContext = nil
-            }
+            self.nttContext = nil
         }
     }
 

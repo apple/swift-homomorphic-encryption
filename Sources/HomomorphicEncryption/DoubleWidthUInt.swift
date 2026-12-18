@@ -143,9 +143,13 @@ extension DoubleWidthUInt: Equatable {
 extension DoubleWidthUInt: Comparable {
     @inlinable
     public static func < (lhs: DoubleWidthUInt, rhs: DoubleWidthUInt) -> Bool {
-        if lhs._storage.high < rhs._storage.high { true }
-        else if lhs._storage.high > rhs._storage.high { false }
-        else { lhs._storage.low < rhs._storage.low }
+        if lhs._storage.high < rhs._storage.high {
+            true
+        } else if lhs._storage.high > rhs._storage.high {
+            false
+        } else {
+            lhs._storage.low < rhs._storage.low
+        }
     }
 }
 
@@ -234,7 +238,9 @@ extension DoubleWidthUInt.Words: RandomAccessCollection {
     }
 
     public var count: Int {
-        if Base.bitWidth < UInt.bitWidth { return 1 }
+        if Base.bitWidth < UInt.bitWidth {
+            return 1
+        }
         return _low.count + _high.count
     }
 
@@ -321,7 +327,9 @@ extension DoubleWidthUInt: FixedWidthInteger {
     public func dividedReportingOverflow(
         by other: DoubleWidthUInt) -> (partialValue: DoubleWidthUInt, overflow: Bool)
     {
-        if other == (0 as DoubleWidthUInt) { return (self, true) }
+        if other == (0 as DoubleWidthUInt) {
+            return (self, true)
+        }
         return (quotientAndRemainder(dividingBy: other).quotient, false)
     }
 
@@ -329,7 +337,9 @@ extension DoubleWidthUInt: FixedWidthInteger {
     public func remainderReportingOverflow(
         dividingBy other: DoubleWidthUInt) -> (partialValue: DoubleWidthUInt, overflow: Bool)
     {
-        if other == (0 as DoubleWidthUInt) { return (self, true) }
+        if other == (0 as DoubleWidthUInt) {
+            return (self, true)
+        }
         return (quotientAndRemainder(dividingBy: other).remainder, false)
     }
 
@@ -689,7 +699,9 @@ extension DoubleWidthUInt: UnsignedInteger where Base: FixedWidthInteger & Unsig
             fatalError("Division by zero")
         }
         guard rhs < lhs else {
-            if _fastPath(rhs > lhs) { return (0, lhs) }
+            if _fastPath(rhs > lhs) {
+                return (0, lhs)
+            }
             return (1, 0)
         }
 

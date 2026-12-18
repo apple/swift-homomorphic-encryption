@@ -49,7 +49,11 @@ struct ConversionTests {
 
     @Test(arguments: CiphertextSerializationConfig.allCases)
     func ciphertextSerialization(config: CiphertextSerializationConfig) throws {
-        let indices: [Int]? = if config.indices { [1, 2, 3] } else { nil }
+        let indices: [Int]? = if config.indices {
+            [1, 2, 3]
+        } else {
+            nil
+        }
         if indices != nil, config.polyFormat == .eval {
             return
         }

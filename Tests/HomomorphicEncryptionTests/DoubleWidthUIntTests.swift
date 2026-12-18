@@ -199,11 +199,9 @@ struct DoubleWidthTests {
     }
 
     @Test
-    func exactConversions() {
-        // swiftlint:disable:next force_unwrapping
-        #expect(DWU16(Double(1 << 16 - 1)) == DWU16(exactly: Double(1 << 16 - 1))!)
-        // swiftlint:disable:next force_unwrapping
-        #expect(DWU16(Double(0)) == DWU16(exactly: Double(0))!)
+    func exactConversions() throws {
+        #expect(try DWU16(Double(1 << 16 - 1)) == #require(DWU16(exactly: Double(1 << 16 - 1))))
+        #expect(try DWU16(Double(0)) == #require(DWU16(exactly: Double(0))))
 
         #expect(DWU16(exactly: Double(1 << 16 - 1) + 0.9) == nil)
         #expect(DWU16(exactly: Double(0) - 0.9) == nil)

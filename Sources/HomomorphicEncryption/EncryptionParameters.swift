@@ -138,8 +138,8 @@ public struct EncryptionParameters<Scalar: ScalarType>: Hashable, Codable, Senda
         }
         let log2CoefficientModulus = coefficientModuli.map { log2(Float($0)) }.reduce(0, +)
         guard try log2CoefficientModulus <= Float(Self.maxLog2CoefficientModulus(
-            degree: polyDegree,
-            securityLevel: securityLevel)),
+                  degree: polyDegree,
+                  securityLevel: securityLevel)),
             errorStdDev == ErrorStdDev.stdDev32
         else {
             throw HeError.insecureEncryptionParameters(self)

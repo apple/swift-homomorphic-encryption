@@ -151,7 +151,7 @@ extension Apple_SwiftHomomorphicEncryption_Pir_V1_SymmetricPirClientConfig {
             throw ConversionError
                 .unspecifiedEnumValue(enum: Apple_SwiftHomomorphicEncryption_Pir_V1_SymmetricPirConfigType.self)
         case .oprfP384AesGcm192Nonce96Tag128:
-            return SymmetricPirClientConfig(
+            SymmetricPirClientConfig(
                 serverPublicKey: [UInt8](serverPublicKey),
                 configType: .OPRF_P384_AES_GCM_192_NONCE_96_TAG_128)
         case let .UNRECOGNIZED(value):

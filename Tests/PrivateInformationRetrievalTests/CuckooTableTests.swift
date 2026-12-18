@@ -39,11 +39,9 @@ struct CuckooTableTests {
                 for tableEntry in tableEntries {
                     if foundEntry {
                         #expect(tableEntry.keyword != entry.keyword)
-                    } else {
-                        if tableEntry.keyword == entry.keyword {
-                            #expect(tableEntry.value == entry.value)
-                            foundEntry = true
-                        }
+                    } else if tableEntry.keyword == entry.keyword {
+                        #expect(tableEntry.value == entry.value)
+                        foundEntry = true
                     }
                 }
             }

@@ -328,9 +328,9 @@ extension Apple_SwiftHomomorphicEncryption_V1_HeScheme {
     public func native() throws -> any HeScheme.Type {
         switch self {
         case .unspecified:
-            return NoOpScheme.self
+            NoOpScheme.self
         case .bfv:
-            return Bfv<UInt64>.self
+            Bfv<UInt64>.self
         case .bgv:
             throw ConversionError.unimplementedScheme(scheme: "BGV")
         case let .UNRECOGNIZED(value):

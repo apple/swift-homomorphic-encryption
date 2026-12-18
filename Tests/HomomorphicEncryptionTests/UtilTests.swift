@@ -120,7 +120,9 @@ struct UtilTests {
         struct ConcurrentMapError: Error {}
         await #expect(throws: ConcurrentMapError.self) {
             try await input.concurrentMap { value -> Int in
-                if value == 5 { throw ConcurrentMapError() }
+                if value == 5 {
+                    throw ConcurrentMapError()
+                }
                 return value
             }
         }
@@ -160,7 +162,9 @@ struct UtilTests {
         var input4 = Array(0..<20)
         await #expect(throws: ConcurrentConsumingMapError.self) {
             try await input4.concurrentConsumingMap { value -> Int in
-                if value == 5 { throw ConcurrentConsumingMapError() }
+                if value == 5 {
+                    throw ConcurrentConsumingMapError()
+                }
                 return value
             }
         }

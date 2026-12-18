@@ -31,7 +31,7 @@ HE is a cryptosystem which enables computation on encrypted data.
 The computation is performed directly on the encrypted data, *without revealing the plaintext of that data to the operating process*.
 HE computations therefore happen without decryption or access to the decryption key.
 
-HE thereby allows a client to enable a server to perform operations on encrypted data, and therefore without revealing the data to server.
+HE thereby allows a client to enable a server to perform operations on encrypted data without revealing the data to the server.
 A typical HE workflow might be:
 * The client encrypts its sensitive data and sends the resulting ciphertext to the server.
 * The server performs HE computation on the ciphertext (and perhaps its own plaintext inputs), without learning what any ciphertext decrypts to.
@@ -41,15 +41,18 @@ A typical HE workflow might be:
 Swift Homomorphic Encryption implements the Brakerski-Fan-Vercauteren (BFV) HE scheme, which is based on the ring learning with errors (RLWE) hardness problem.
 This scheme can be configured to support post-quantum 128-bit security.
 
+> [!NOTE]
+> Due to its multiplication algorithm, a BFV ciphertext is most naturally kept in `Coeff` format.
+> Minimizing conversions between formats improves performance, as each conversion incurs an NTT or inverse NTT.
+
 > [!WARNING]
-> BFV does not provide IND-CCA security, nor does it provide IND-CPA<sup>D</sup> security when there is a non-negligible decryption error probability. BFV should be used accordingly.
-> Therefore, no information about each decrypted ciphertext should be sent back to the server.
+> BFV does not provide IND-CCA security, nor does it provide IND-CPA<sup>D</sup> security when there is a non-negligible decryption error probability.
+> BFV should be used accordingly. Therefore, no information about each decrypted ciphertext should be sent back to the server.
 > In particular, the noise budget of a ciphertext (computed via `noiseBudget`) **must not** be forwarded to any other party.
 > Sharing the decrypted ciphertext or noise budget acts as an oracle that can be used to recover the secret key.
 > To protect against a malicious server, the client should also validate the decrypted content is in the expected format.
 >
 > Consult a cryptography expert when developing and deploying homomorphic encryption applications.
-
 
 ### Private Information Retrieval (PIR)
 Private information retrieval (PIR) is one application of HE.
@@ -96,6 +99,20 @@ To use the `HomomorphicEncryption` library, add
 ```
 to your target's dependencies.
 
+You can then add
+```swift
+ import HomomorphicEncryption
+ ```
+to your Swift code to access the functionality in the `HomomorphicEncryption` library.
+
+> [!NOTE]
+> If you are using Swift Homomorphic Encryption for research, please cite using the
+> [CITATION.cff](CITATION.cff) file.
+
+#### Best Performance
+To get the best performance from Swift Homomorphic Encryption, follow these tips.
+
+##### Cross-module optimization
 > [!IMPORTANT]
 > When linking your executable, make sure to set `-cross-module-optimization`.
 > Without this flag, performance of Swift Homomorphic Encryption degrades dramatically,
@@ -111,15 +128,34 @@ to your target's dependencies.
 > )
 > ```
 
-You can then add
-```swift
- import HomomorphicEncryption
- ```
-to your Swift code to access the functionality in the `HomomorphicEncryption` library.
+##### Package traits
+Swift Homomorphic Encryption provides two opt-in [package traits](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0450-swiftpm-package-traits.md)
+that improve performance. Both are off by default.
 
-> [!NOTE]
-> If you are using Swift Homomorphic Encryption for research, please cite using the
-> [CITATION.cff](CITATION.cff) file.
+| Trait | Effect |
+| --- | --- |
+| `SimdNtt` | Runs the number-theoretic transform (NTT) for 32-bit moduli below 2^30 on the AVX2 kernel, on x86_64 CPUs with AVX2. arm64 builds run the NEON kernel without it. |
+| `UncheckedOptimizations` | Builds the core libraries with `-Ounchecked`, dropping overflow and bounds checks on the NTT, `PolyRq`, and `RnsTool` hot paths. |
+
+> [!WARNING]
+> `UncheckedOptimizations` removes runtime safety checks, so arithmetic overflow and out-of-bounds accesses in those
+> paths are no longer caught. Enable it only after testing your application without it.
+
+To enable traits when depending on Swift Homomorphic Encryption, list them in your `Package.swift`
+```swift
+.package(
+    url: "https://github.com/apple/swift-homomorphic-encryption",
+    from: "tag",
+    traits: ["SimdNtt", "UncheckedOptimizations"]),
+```
+
+To enable traits from the command line, pass `--traits` with a comma-separated list before the subcommand. For example, to run the NTT
+benchmarks in `PolyBenchmark` with the AVX2 NTT on x86_64 (see [Benchmarking](#benchmarking) for setup)
+```sh
+SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_BENCHMARKING=1 \
+  swift package --traits SimdNtt benchmark --target PolyBenchmark --filter ".*Ntt.*"
+```
+Running again with `--traits SimdNtt,UncheckedOptimizations` also builds with `-Ounchecked`.
 
 #### Examples
 See the [Snippets](https://github.com/apple/swift-homomorphic-encryption/tree/main/Snippets) for examples using `HomomorphicEncryption`.
@@ -150,7 +186,7 @@ The following table maps Swift Homomorphic Encryption package versions to requir
 Package version | Swift version | Xcode version
 ----------------|---------------|-----------------------------------------
 1.0.x           | >= Swift 5.10 | >= Xcode 15.3
-main            | >= Swift 6.2  | >= Xcode 26
+main            | >= Swift 6.3  | >= Xcode 26.3
 
 ### Source Stability
 Swift Homomorphic Encryption follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html). Source breaking changes to the public API can only land in a new major version, with the following exception:
@@ -167,11 +203,12 @@ We'd like this package to quickly embrace Swift language and toolchain improveme
 ## Developing Swift Homomorphic Encryption
 ### Dependencies
 Developing Swift Homomorphic Encryption requires:
-* [Nick Lockwood SwiftFormat](https://github.com/nicklockwood/SwiftFormat), 0.60.0
+* [jq](https://jqlang.org)
+* [Nick Lockwood SwiftFormat](https://github.com/nicklockwood/SwiftFormat), 0.64.7
 * [pre-commit](https://pre-commit.com)
-* [swift-format](https://github.com/swiftlang/swift-format), 602.0.0
-* [swift-protobuf](https://github.com/apple/swift-protobuf), 1.31.1
-* [SwiftLint](https://github.com/realm/SwiftLint), 0.63.2
+* [swift-format](https://github.com/swiftlang/swift-format), 604.0.0
+* [swift-protobuf](https://github.com/apple/swift-protobuf), 1.38.0
+* [SwiftLint](https://github.com/realm/SwiftLint), 0.65.1
 
 ### Building
 You can build Swift Homomorphic Encryption either via Xcode or via command line in a terminal.
@@ -229,13 +266,8 @@ swift test
 > Tests will be slow in debug mode.
 
 ### Benchmarking
-Swift homomorphic encryption uses [Benchmark](https://github.com/ordo-one/package-benchmark) for benchmarking.
+Swift homomorphic encryption uses [Benchmark](https://github.com/ordo-one/benchmark) for benchmarking.
 To enable benchmarking, set the environment variable `SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_BENCHMARKING=1`.
-By default, benchmarking requires the [jemalloc](http://jemalloc.net) dependency.
-
-> [!WARNING]
-> The benchmark may crash intermittently due to a known [issue](https://github.com/ordo-one/package-benchmark/issues/60).
-> For reliable execution, benchmark can be run without `jemalloc` as described [here](https://github.com/ordo-one/package-benchmark/releases/tag/1.2.0).
 
 Two ways to run the benchmarks are:
 * Xcode
@@ -245,7 +277,7 @@ Two ways to run the benchmarks are:
   * Run the target, e.g., via the `Product` menu.
 * Command line
   * Run `SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_BENCHMARKING=1 swift package benchmark`.
-  * See the [Benchmark](https://github.com/ordo-one/package-benchmark) documentation for more information on running benchmarks.
+  * See the [Benchmark](https://github.com/ordo-one/benchmark) documentation for more information on running benchmarks.
 
 ### Contributing
 If you are interested in making a contribution to Swift Homomorphic Encryption, see our [contributing guide](CONTRIBUTING.md).

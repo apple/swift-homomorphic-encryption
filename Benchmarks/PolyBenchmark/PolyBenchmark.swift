@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,7 +19,7 @@
 public import Benchmark
 public import HomomorphicEncryption
 
-@usableFromInline nonisolated(unsafe) let benchmarkConfiguration = Benchmark.Configuration(
+@usableFromInline let benchmarkConfiguration = Benchmark.Configuration(
     metrics: [.wallClock, .mallocCountTotal, .peakMemoryResident],
     scalingFactor: .kilo,
     maxDuration: .seconds(3))

@@ -19,7 +19,7 @@ import ApplicationProtobuf
 import Foundation
 import HomomorphicEncryptionProtobuf
 
-@usableFromInline nonisolated(unsafe) let pnnsBenchmarkConfiguration = Benchmark.Configuration(
+@usableFromInline let pnnsBenchmarkConfiguration = Benchmark.Configuration(
     metrics: [
         .wallClock,
         .mallocCountTotal,
@@ -35,7 +35,7 @@ import HomomorphicEncryptionProtobuf
     maxDuration: .seconds(5))
 
 /// Configuration for PNNS benchmarks.
-public struct PnnsBenchmarkConfig {
+public struct PnnsBenchmarkConfig: Sendable {
     /// Database configuration.
     public let databaseConfig: PnnsDatabaseConfig
     /// Encryption parameters configuration.
@@ -347,7 +347,7 @@ struct PnnsBenchmarkContext<Scheme: HeScheme> {
 
 // MARK: - Serialization benchmarks
 
-@usableFromInline nonisolated(unsafe) let pnnsSerializationBenchmarkConfiguration = Benchmark.Configuration(
+@usableFromInline let pnnsSerializationBenchmarkConfiguration = Benchmark.Configuration(
     metrics: [.wallClock, .mallocCountTotal, .peakMemoryResident],
     maxDuration: .seconds(3))
 

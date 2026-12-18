@@ -1,5 +1,4 @@
-// swift-tools-version: 6.2
-// The swift-tools-version declares the minimum version of Swift required to build this package.
+// swift-tools-version: 6.3
 // Remember to update CI if changing
 
 // Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
@@ -19,66 +18,176 @@
 import Foundation
 import PackageDescription
 
-let featureSettings: [SwiftSetting] = [.enableUpcomingFeature("InternalImportsByDefault")]
+// MARK: - Environment flags
 
-let librarySettings: [SwiftSetting] = featureSettings
-
-let executableSettings: [SwiftSetting] =
-    librarySettings +
-    [.unsafeFlags(["-cross-module-optimization"], .when(configuration: .release))]
-
-let benchmarkSettings: [SwiftSetting] = featureSettings + [.unsafeFlags(
-    ["-cross-module-optimization"],
-    .when(configuration: .release))]
-
-let enableFlags = "SWIFT_HOMOMORPHIC_ENCRYPTION_MODULAR_ARITHMETIC_EXTRA_SWIFT_FLAGS"
-func shouldEnableFlags() -> Bool {
-    if let flag = ProcessInfo.processInfo.environment[enableFlags], flag != "0", flag != "false" {
-        return true
-    }
-    return false
+/// The values an on/off environment variable accepts, compared ignoring case. Static so each set is built once.
+enum FlagValues {
+    static let enabled: Set = ["1", "true", "on"]
+    static let disabled: Set = ["0", "false", "off"]
 }
 
-var flags: [SwiftSetting] = []
-let enableFlagsBool = shouldEnableFlags()
-if enableFlagsBool {
-    print("Building with additional flags. To disable, unset \(enableFlags) in your environment.")
-    let flagsAsString = (ProcessInfo.processInfo.environment[enableFlags] ?? "") as String
-    flags += [.unsafeFlags(flagsAsString.components(separatedBy: ","))]
+/// The value of the environment variable `name` without surrounding whitespace, or `nil` if it is unset or empty.
+func environmentValue(_ name: String) -> String? {
+    guard let value = ProcessInfo.processInfo.environment[name]?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !value.isEmpty
+    else {
+        return nil
+    }
+    return value
+}
+
+/// Whether the on/off environment variable `name` is on. Unset or empty counts as off, so `NAME= swift build`
+/// disables the flag. Any value outside `FlagValues` stops the manifest from loading: a manifest cannot throw, and
+/// silently guessing would build a different package than the caller asked for.
+func isEnabled(_ name: String) -> Bool {
+    guard let value = environmentValue(name) else {
+        return false
+    }
+    if FlagValues.enabled.contains(value.lowercased()) {
+        return true
+    }
+    if FlagValues.disabled.contains(value.lowercased()) {
+        return false
+    }
+    let accepted = (FlagValues.enabled.sorted() + FlagValues.disabled.sorted()).joined(separator: ", ")
+    fatalError("\(name)=\(value) is not recognized; use one of \(accepted) (any case), or leave it unset.")
+}
+
+// MARK: - Swift settings
+
+/// Settings for every library. There is no `-cross-module-optimization` here: to specialize across modules, mark hot
+/// generic code `@inlinable`/`@usableFromInline`, which is the supported way for a library and the repo's convention.
+/// Release builds also get SwiftPM's default conservative cross-module optimization without any flag.
+let librarySettings: [SwiftSetting] = [.enableUpcomingFeature("InternalImportsByDefault")]
+
+/// Full cross-module optimization, for release builds of executables, tests and benchmarks.
+let crossModuleOptimization: SwiftSetting = .unsafeFlags(
+    ["-cross-module-optimization"],
+    .when(configuration: .release))
+
+let executableSettings: [SwiftSetting] = librarySettings + [crossModuleOptimization]
+
+let benchmarkSettings: [SwiftSetting] = executableSettings
+
+/// Name of the trait that builds the core CPU libraries with `-Ounchecked`, for the NTT, PolyRq and RnsTool hot
+/// paths. Enable with `swift build --traits UncheckedOptimizations`.
+///
+/// This is deliberately a trait rather than an environment variable carrying arbitrary flags: the flags and the
+/// targets they reach are fixed together here.
+let uncheckedOptimizationsTrait = "UncheckedOptimizations"
+
+let optimizationSettings: [SwiftSetting] = [
+    .unsafeFlags(["-Ounchecked"], .when(traits: [uncheckedOptimizationsTrait])),
+]
+
+/// The NTT for 32-bit moduli below 2^30 runs on a SIMD kernel of the NTT core: NEON on arm64 from degree 16 in every
+/// build, and with this opt-in trait AVX2 (the `NttAvx2` target) on x86_64 CPUs with AVX2 from degree 64. The AVX2
+/// kernel needs the unsafe flag in `nttAvx2Settings`, so it stays behind the trait. Other targets run the NTT core as
+/// portable Swift.
+let simdNttTrait = "SimdNtt"
+
+/// With the trait, `NttAvx2` is compiled for AVX2 throughout. Swift has no per-function target attribute in the
+/// supported compilers, so the clang target feature its intrinsics need is set for the whole module, and callers check
+/// the CPU before calling into it.
+///
+/// SwiftPM cannot condition a setting on the architecture, so the flag reaches arm64 builds too. It therefore goes to
+/// clang's frontend as a target feature rather than as `-mavx2`, which clang refuses outright for arm64 targets. On
+/// arm64, with the trait, LLVM prints that `+avx2` is not a recognized feature and ignores it; the module's sources are
+/// empty there. `-O` compiles the module optimized in debug builds too: unoptimized, it would emit the standard
+/// library's SIMD operators it calls as weak symbols compiled for AVX2, which the linker may merge with the copies the
+/// rest of the program runs on any CPU. The swift driver takes the last optimization level it is passed, so the target
+/// lists these settings before `optimizationSettings`, whose `-Ounchecked` still applies with both traits.
+let nttAvx2Settings: [SwiftSetting] = [
+    .unsafeFlags(
+        ["-O", "-Xcc", "-Xclang", "-Xcc", "-target-feature", "-Xcc", "-Xclang", "-Xcc", "+avx2"],
+        .when(traits: [simdNttTrait])),
+]
+
+// MARK: - Products of package dependencies
+
+let algorithms: Target.Dependency = .product(name: "Algorithms", package: "swift-algorithms")
+let argumentParser: Target.Dependency = .product(name: "ArgumentParser", package: "swift-argument-parser")
+let asyncAlgorithms: Target.Dependency = .product(name: "AsyncAlgorithms", package: "swift-async-algorithms")
+let benchmark: Target.Dependency = .product(name: "Benchmark", package: "benchmark")
+let collections: Target.Dependency = .product(name: "Collections", package: "swift-collections")
+let crypto: Target.Dependency = .product(name: "Crypto", package: "swift-crypto")
+let cryptoExtras: Target.Dependency = .product(name: "_CryptoExtras", package: "swift-crypto")
+let logging: Target.Dependency = .product(name: "Logging", package: "swift-log")
+let numerics: Target.Dependency = .product(name: "Numerics", package: "swift-numerics")
+let swiftProtobuf: Target.Dependency = .product(name: "SwiftProtobuf", package: "swift-protobuf")
+
+// MARK: - Target and product helpers
+
+/// Library products, each exposing the target of the same name.
+func libraryProducts(_ names: [String]) -> [Product] {
+    names.map { .library(name: $0, targets: [$0]) }
+}
+
+/// Executable products, each exposing the target of the same name.
+func executableProducts(_ names: [String]) -> [Product] {
+    names.map { .executable(name: $0, targets: [$0]) }
+}
+
+/// A test target, built with `executableSettings` unless `swiftSettings` says otherwise.
+func testTarget(
+    _ name: String,
+    dependencies: [Target.Dependency],
+    path: String? = nil,
+    swiftSettings: [SwiftSetting] = executableSettings) -> Target
+{
+    .testTarget(name: name, dependencies: dependencies, path: path, swiftSettings: swiftSettings)
+}
+
+/// A benchmark executable, which depends on `Benchmark` and runs under its plugin.
+func benchmarkTarget(
+    _ name: String,
+    dependencies: [Target.Dependency],
+    path: String,
+    swiftSettings: [SwiftSetting] = benchmarkSettings) -> Target
+{
+    .executableTarget(
+        name: name,
+        dependencies: [benchmark] + dependencies,
+        path: path,
+        swiftSettings: swiftSettings,
+        plugins: [.plugin(name: "BenchmarkPlugin", package: "benchmark")])
 }
 
 let package = Package(
     name: "swift-homomorphic-encryption",
-    products: [
-        // Products define the executables and libraries a package produces, making them visible to other packages.
-        .library(
-            name: "ModularArithmetic",
-            targets: ["ModularArithmetic"]),
-        .library(
-            name: "HomomorphicEncryption",
-            targets: ["HomomorphicEncryption"]),
-        .library(
-            name: "HomomorphicEncryptionProtobuf",
-            targets: ["HomomorphicEncryptionProtobuf"]),
-        .library(
-            name: "_HomomorphicEncryptionExtras",
-            targets: ["_HomomorphicEncryptionExtras"]),
-        .library(
-            name: "PrivateInformationRetrieval",
-            targets: ["PrivateInformationRetrieval"]),
-        .library(
-            name: "PrivateNearestNeighborSearch",
-            targets: ["PrivateNearestNeighborSearch"]),
-        .library(name: "MemoryMapping", targets: ["MemoryMapping"]),
-        .library(name: "ApplicationProtobuf", targets: ["ApplicationProtobuf"]),
-        .library(name: "_TestUtilities", targets: ["_TestUtilities"]),
-        .executable(name: "MMapTool", targets: ["MMapTool"]),
-        .executable(name: "PIRGenerateDatabase", targets: ["PIRGenerateDatabase"]),
-        .executable(name: "PIRProcessDatabase", targets: ["PIRProcessDatabase"]),
-        .executable(name: "PIRShardDatabase", targets: ["PIRShardDatabase"]),
-        .executable(name: "PNNSGenerateDatabase", targets: ["PNNSGenerateDatabase"]),
-        .executable(name: "PNNSProcessDatabase", targets: ["PNNSProcessDatabase"]),
-        .executable(name: "SimplePIRProcessDatabase", targets: ["SimplePIRProcessDatabase"]),
+    products: libraryProducts([
+        "ModularArithmetic",
+        "HomomorphicEncryption",
+        "HomomorphicEncryptionProtobuf",
+        "_HomomorphicEncryptionExtras",
+        "PrivateInformationRetrieval",
+        "PrivateNearestNeighborSearch",
+        "MemoryMapping",
+        "ApplicationProtobuf",
+        "_TestUtilities",
+    ]) + executableProducts([
+        "MMapTool",
+        "PIRGenerateDatabase",
+        "PIRProcessDatabase",
+        "PIRShardDatabase",
+        "PNNSGenerateDatabase",
+        "PNNSProcessDatabase",
+        "SimplePIRProcessDatabase",
+    ]),
+    traits: [
+        .trait(
+            name: uncheckedOptimizationsTrait,
+            description: """
+                Build the core libraries with -Ounchecked, dropping overflow and bounds checks on the \
+                NTT, PolyRq and RnsTool hot paths.
+                """),
+        .trait(
+            name: simdNttTrait,
+            description: """
+                Run the NTT for 32-bit moduli below 2^30 on the AVX2 kernel of the NTT core on x86_64 CPUs with AVX2 \
+                from degree 64. arm64 runs the NEON kernel from degree 16 with or without the trait. Other targets, \
+                CPUs and degrees run the NTT core as portable Swift.
+                """),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-algorithms", from: "1.2.0"),
@@ -88,37 +197,47 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-crypto.git", "3.10.0"..<"6.0.0"),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.0.0"),
         .package(url: "https://github.com/apple/swift-numerics", from: "1.0.0"),
-        .package(url: "https://github.com/apple/swift-protobuf", from: "1.31.1"), // Keep version in sync with README
+        .package(url: "https://github.com/apple/swift-protobuf", from: "1.38.0"), // Keep version in sync with README
     ],
     targets: [
-        // Targets are the basic building blocks of a package, defining a module or a test suite.
-        // Targets can depend on other targets in this package and products from dependencies.
         .target(
             name: "ModularArithmetic",
-            dependencies: [],
-            swiftSettings: librarySettings + flags),
+            swiftSettings: librarySettings + optimizationSettings),
+        // The NTT core, generic over the module that specializes it, in a module of its own below `NttAvx2` so that
+        // module can specialize it for AVX2.
+        .target(
+            name: "NttCore",
+            dependencies: ["ModularArithmetic"],
+            swiftSettings: librarySettings + optimizationSettings),
         .target(
             name: "CUtil",
             dependencies: [],
-            path: "Sources/CUtil",
-            sources: ["zeroize.c"],
             publicHeadersPath: "."),
+        .target(
+            name: "NttAvx2",
+            dependencies: ["NttCore"],
+            // Order matters: `optimizationSettings` (`-Ounchecked`) must follow `nttAvx2Settings` (`-O`); see
+            // `nttAvx2Settings`.
+            swiftSettings: librarySettings + nttAvx2Settings + optimizationSettings),
         .target(
             name: "HomomorphicEncryption",
             dependencies: [
-                .product(name: "Algorithms", package: "swift-algorithms"),
-                .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
-                .product(name: "Crypto", package: "swift-crypto"),
-                .product(name: "_CryptoExtras", package: "swift-crypto"),
+                algorithms,
+                asyncAlgorithms,
+                crypto,
+                cryptoExtras,
+                numerics,
                 "CUtil",
                 "ModularArithmetic",
+                "NttAvx2",
+                "NttCore",
             ],
-            swiftSettings: librarySettings),
+            exclude: ["HomomorphicEncryption.docc"],
+            swiftSettings: librarySettings + optimizationSettings),
         .target(
             name: "HomomorphicEncryptionProtobuf",
-            dependencies: ["HomomorphicEncryption",
-                           .product(name: "SwiftProtobuf", package: "swift-protobuf")],
-            exclude: ["generated/README.md"],
+            dependencies: ["HomomorphicEncryption", swiftProtobuf],
+            exclude: ["generated/README.md", "HomomorphicEncryptionProtobuf.docc"],
             swiftSettings: librarySettings),
         .target(
             name: "_HomomorphicEncryptionExtras",
@@ -126,278 +245,256 @@ let package = Package(
             swiftSettings: librarySettings),
         .target(
             name: "PrivateInformationRetrieval",
-            dependencies: ["HomomorphicEncryption",
-                           .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
-                           .product(name: "Collections", package: "swift-collections"),
-                           .product(name: "DequeModule", package: "swift-collections"),
-                           .product(name: "Numerics", package: "swift-numerics")],
-            swiftSettings: librarySettings),
+            dependencies: [
+                "HomomorphicEncryption",
+                "ModularArithmetic",
+                algorithms,
+                asyncAlgorithms,
+                collections,
+                crypto,
+                cryptoExtras,
+                numerics,
+            ],
+            exclude: ["PrivateInformationRetrieval.docc"],
+            swiftSettings: librarySettings + optimizationSettings),
         .target(
             name: "PrivateNearestNeighborSearch",
             dependencies: [
-                .product(name: "Algorithms", package: "swift-algorithms"),
-                .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
                 "HomomorphicEncryption",
+                "ModularArithmetic",
                 "_HomomorphicEncryptionExtras",
+                algorithms,
+                asyncAlgorithms,
+                numerics,
             ],
-            swiftSettings: librarySettings),
+            exclude: ["PrivateNearestNeighborSearch.docc"],
+            swiftSettings: librarySettings + optimizationSettings),
         .target(
             name: "MemoryMapping",
-            dependencies: [],
             swiftSettings: librarySettings),
         .target(
             name: "ApplicationProtobuf",
-            dependencies: ["HomomorphicEncryptionProtobuf",
-                           "PrivateInformationRetrieval",
-                           "PrivateNearestNeighborSearch",
-                           .product(name: "SwiftProtobuf", package: "swift-protobuf")],
-            exclude: ["generated/README.md", "protobuf_module_mappings.txtpb"],
+            dependencies: [
+                "HomomorphicEncryption",
+                "HomomorphicEncryptionProtobuf",
+                "PrivateInformationRetrieval",
+                "PrivateNearestNeighborSearch",
+                crypto,
+                cryptoExtras,
+                swiftProtobuf,
+            ],
+            exclude: ["ApplicationProtobuf.docc", "generated/README.md", "protobuf_module_mappings.txtpb"],
             swiftSettings: librarySettings),
         .target(
             name: "_TestUtilities",
             dependencies: [
                 "HomomorphicEncryption",
-                "_HomomorphicEncryptionExtras",
+                "ModularArithmetic",
                 "PrivateInformationRetrieval",
                 "PrivateNearestNeighborSearch",
-                .product(name: "Numerics", package: "swift-numerics"),
+                "_HomomorphicEncryptionExtras",
+                cryptoExtras,
+                numerics,
             ],
             swiftSettings: librarySettings),
         .executableTarget(
             name: "MMapTool",
-            dependencies: [
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                "MemoryMapping",
-                "ApplicationProtobuf",
-            ],
+            dependencies: ["ApplicationProtobuf", "MemoryMapping", argumentParser],
             swiftSettings: executableSettings),
         .executableTarget(
             name: "PIRGenerateDatabase",
             dependencies: [
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                "HomomorphicEncryption",
                 "ApplicationProtobuf",
+                "HomomorphicEncryption",
+                "PrivateInformationRetrieval",
+                argumentParser,
             ],
+            exclude: ["PIRGenerateDatabase.docc"],
             swiftSettings: executableSettings),
         .executableTarget(
             name: "PIRProcessDatabase",
             dependencies: [
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                "HomomorphicEncryptionProtobuf",
                 "ApplicationProtobuf",
                 "HomomorphicEncryption",
-                .product(name: "Logging", package: "swift-log"),
+                "HomomorphicEncryptionProtobuf",
+                "PrivateInformationRetrieval",
+                argumentParser,
+                crypto,
+                logging,
             ],
+            exclude: ["PIRProcessDatabase.docc"],
             swiftSettings: executableSettings),
         .executableTarget(
             name: "PIRShardDatabase",
             dependencies: [
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                "HomomorphicEncryption",
                 "ApplicationProtobuf",
+                "HomomorphicEncryption",
+                "PrivateInformationRetrieval",
+                argumentParser,
             ],
+            exclude: ["PIRShardDatabase.docc"],
             swiftSettings: executableSettings),
         .executableTarget(
             name: "PNNSGenerateDatabase",
             dependencies: [
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                "HomomorphicEncryption",
                 "ApplicationProtobuf",
+                "HomomorphicEncryption",
+                "PrivateNearestNeighborSearch",
+                argumentParser,
             ],
+            exclude: ["PNNSGenerateDatabase.docc"],
             swiftSettings: executableSettings),
         .executableTarget(
             name: "PNNSProcessDatabase",
             dependencies: [
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                "HomomorphicEncryptionProtobuf",
                 "ApplicationProtobuf",
                 "HomomorphicEncryption",
-                .product(name: "Logging", package: "swift-log"),
+                "PrivateNearestNeighborSearch",
+                argumentParser,
+                logging,
             ],
+            exclude: ["PNNSProcessDatabase.docc"],
             swiftSettings: executableSettings),
         .executableTarget(
             name: "SimplePIRProcessDatabase",
             dependencies: [
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 "ApplicationProtobuf",
+                "HomomorphicEncryption",
                 "PrivateInformationRetrieval",
-                .product(name: "Logging", package: "swift-log"),
+                argumentParser,
+                crypto,
+                logging,
             ],
             swiftSettings: executableSettings),
-        .testTarget(
-            name: "HomomorphicEncryptionTests",
+        testTarget(
+            "HomomorphicEncryptionTests",
             dependencies: [
-                "HomomorphicEncryption", "_TestUtilities",
-                .product(name: "Numerics", package: "swift-numerics"),
-            ], swiftSettings: executableSettings),
-        .testTarget(
-            name: "HomomorphicEncryptionExtrasTests",
+                "CUtil",
+                "HomomorphicEncryption",
+                "ModularArithmetic",
+                "NttAvx2",
+                "NttCore",
+                "PrivateInformationRetrieval",
+                "_TestUtilities",
+                numerics,
+            ]),
+        testTarget(
+            "HomomorphicEncryptionExtrasTests",
+            dependencies: ["HomomorphicEncryption", "_HomomorphicEncryptionExtras"]),
+        testTarget(
+            "HomomorphicEncryptionProtobufTests",
+            dependencies: ["HomomorphicEncryption", "HomomorphicEncryptionProtobuf", "_TestUtilities"]),
+        testTarget(
+            "PIRGenerateDatabaseTests",
             dependencies: [
-                "_HomomorphicEncryptionExtras",
-            ], swiftSettings: executableSettings),
-        .testTarget(
-            name: "HomomorphicEncryptionProtobufTests",
+                "ApplicationProtobuf",
+                "HomomorphicEncryptionProtobuf",
+                "PIRGenerateDatabase",
+                "_TestUtilities",
+                argumentParser,
+            ]),
+        testTarget(
+            "PIRProcessDatabaseTests",
             dependencies: [
+                "ApplicationProtobuf",
                 "HomomorphicEncryption",
                 "HomomorphicEncryptionProtobuf",
-                "_TestUtilities",
-            ], swiftSettings: executableSettings),
-        .testTarget(
-            name: "PIRGenerateDatabaseTests",
-            dependencies: ["PIRGenerateDatabase",
-                           "_TestUtilities",
-                           .product(name: "Numerics", package: "swift-numerics")], swiftSettings: executableSettings),
-        .testTarget(
-            name: "PIRProcessDatabaseTests",
-            dependencies: ["PIRProcessDatabase",
-                           "_TestUtilities",
-                           .product(name: "Numerics", package: "swift-numerics")], swiftSettings: executableSettings),
-        .testTarget(
-            name: "PrivateInformationRetrievalTests",
-            dependencies: [
-                "PrivateInformationRetrieval", "_TestUtilities",
-                .product(name: "Numerics", package: "swift-numerics"),
-            ], swiftSettings: executableSettings),
-        .testTarget(
-            name: "PrivateNearestNeighborSearchTests",
-            dependencies: [
-                "PrivateNearestNeighborSearch", "HomomorphicEncryption", "_TestUtilities",
-            ], swiftSettings: executableSettings),
-        .testTarget(
-            name: "SimplePIRProcessDatabaseTests",
-            dependencies: [
-                "SimplePIRProcessDatabase",
+                "PIRProcessDatabase",
                 "PrivateInformationRetrieval",
-                "ApplicationProtobuf",
                 "_TestUtilities",
-            ], swiftSettings: executableSettings),
-        .testTarget(
-            name: "MemoryMappingTests",
+                argumentParser,
+            ]),
+        testTarget(
+            "SimplePIRProcessDatabaseTests",
+            dependencies: ["HomomorphicEncryption", "PrivateInformationRetrieval", "SimplePIRProcessDatabase"]),
+        testTarget(
+            "PrivateInformationRetrievalTests",
             dependencies: [
-                "MemoryMapping",
-            ], swiftSettings: executableSettings),
-        .testTarget(
-            name: "ApplicationProtobufTests",
+                "HomomorphicEncryption",
+                "ModularArithmetic",
+                "PrivateInformationRetrieval",
+                "_TestUtilities",
+                algorithms,
+                crypto,
+                cryptoExtras,
+            ]),
+        testTarget(
+            "PrivateNearestNeighborSearchTests",
+            dependencies: ["HomomorphicEncryption", "PrivateNearestNeighborSearch", "_TestUtilities"]),
+        testTarget(
+            "MemoryMappingTests",
+            dependencies: ["MemoryMapping"]),
+        testTarget(
+            "ApplicationProtobufTests",
             dependencies: [
                 "ApplicationProtobuf",
+                "HomomorphicEncryption",
+                "HomomorphicEncryptionProtobuf",
+                "PrivateInformationRetrieval",
                 "PrivateNearestNeighborSearch",
-                "PrivateInformationRetrieval",
                 "_TestUtilities",
-                .product(name: "SwiftProtobuf", package: "swift-protobuf"),
-            ], swiftSettings: executableSettings),
+                crypto,
+                cryptoExtras,
+                swiftProtobuf,
+            ]),
     ])
 
 // MARK: - Benchmarks
 
-var enableBenchmarking: Bool {
-    let benchmarkFlags = "SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_BENCHMARKING"
-    if let flag = ProcessInfo.processInfo.environment[benchmarkFlags], flag == "1" {
-        return true
-    }
-    return false
-}
-
-if enableBenchmarking {
+if isEnabled("SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_BENCHMARKING") {
     print("Enabling benchmarking")
     package.dependencies += [
-        .package(url: "https://github.com/ordo-one/package-benchmark", .upToNextMajor(from: "1.4.0")),
+        // 1.43.0 makes setup closures `@Sendable` and `Benchmark.Configuration` `Sendable`, which the benchmark
+        // helpers rely on.
+        .package(url: "https://github.com/ordo-one/benchmark", .upToNextMajor(from: "1.43.0")),
     ]
-    package.products += [.library(name: "_BenchmarkUtilities", targets: ["_BenchmarkUtilities"])]
+    package.products += libraryProducts(["_BenchmarkUtilities"])
     package.targets += [
         .target(
             name: "_BenchmarkUtilities",
             dependencies: [
-                .product(name: "Benchmark", package: "package-benchmark"),
+                "ApplicationProtobuf",
                 "HomomorphicEncryption",
                 "HomomorphicEncryptionProtobuf",
                 "PrivateInformationRetrieval",
                 "PrivateNearestNeighborSearch",
-                "ApplicationProtobuf",
+                benchmark,
             ],
             swiftSettings: benchmarkSettings),
-        .executableTarget(
-            name: "PolyBenchmark",
-            dependencies: [
-                .product(name: "Benchmark", package: "package-benchmark"),
-                "HomomorphicEncryption",
-            ],
-            path: "Benchmarks/PolyBenchmark",
-            swiftSettings: benchmarkSettings,
-            plugins: [
-                .plugin(name: "BenchmarkPlugin", package: "package-benchmark"),
-            ]),
-        .executableTarget(
-            name: "RlweBenchmark",
-            dependencies: [
-                .product(name: "Benchmark", package: "package-benchmark"),
-                "HomomorphicEncryption",
-            ],
-            path: "Benchmarks/RlweBenchmark",
-            swiftSettings: benchmarkSettings,
-            plugins: [
-                .plugin(name: "BenchmarkPlugin", package: "package-benchmark"),
-            ]),
-        .executableTarget(
-            name: "PIRBenchmark",
-            dependencies: [
-                .product(name: "Benchmark", package: "package-benchmark"),
-                "HomomorphicEncryption",
-                "_BenchmarkUtilities",
-            ],
-            path: "Benchmarks/PrivateInformationRetrievalBenchmark",
-            swiftSettings: benchmarkSettings,
-            plugins: [
-                .plugin(name: "BenchmarkPlugin", package: "package-benchmark"),
-            ]),
-        .executableTarget(
-            name: "PNNSBenchmark",
-            dependencies: [
-                .product(name: "Benchmark", package: "package-benchmark"),
-                "HomomorphicEncryption",
-                "_BenchmarkUtilities",
-            ],
-            path: "Benchmarks/PrivateNearestNeighborSearchBenchmark",
-            swiftSettings: benchmarkSettings,
-            plugins: [
-                .plugin(name: "BenchmarkPlugin", package: "package-benchmark"),
-            ]),
-        .executableTarget(
-            name: "SerializationBenchmark",
-            dependencies: [
-                .product(name: "Benchmark", package: "package-benchmark"),
-                "HomomorphicEncryption",
-                "PrivateInformationRetrieval",
-                "_BenchmarkUtilities",
-            ],
-            path: "Benchmarks/SerializationBenchmark",
-            swiftSettings: benchmarkSettings,
-            plugins: [
-                .plugin(name: "BenchmarkPlugin", package: "package-benchmark"),
-            ]),
+        benchmarkTarget(
+            "PolyBenchmark",
+            dependencies: ["HomomorphicEncryption"],
+            path: "Benchmarks/PolyBenchmark"),
+        benchmarkTarget(
+            "RlweBenchmark",
+            dependencies: ["HomomorphicEncryption"],
+            path: "Benchmarks/RlweBenchmark"),
+        benchmarkTarget(
+            "PIRBenchmark",
+            dependencies: ["HomomorphicEncryption", "PrivateInformationRetrieval", "_BenchmarkUtilities"],
+            path: "Benchmarks/PrivateInformationRetrievalBenchmark"),
+        benchmarkTarget(
+            "PNNSBenchmark",
+            dependencies: ["HomomorphicEncryption", "_BenchmarkUtilities"],
+            path: "Benchmarks/PrivateNearestNeighborSearchBenchmark"),
+        benchmarkTarget(
+            "SerializationBenchmark",
+            dependencies: ["HomomorphicEncryption", "PrivateInformationRetrieval", "_BenchmarkUtilities"],
+            path: "Benchmarks/SerializationBenchmark"),
     ]
 }
 
 // MARK: - DoCC plugin
 
-var enableDocCPlugin: Bool {
-    let env = ProcessInfo.processInfo.environment
-    // Workaround to ensure that swift-docc-plugin is included. Swift Package Index adds
-    // SPI_GENERATE_DOCS (https://github.com/SwiftPackageIndex/SwiftPackageIndex-Server/issues/2336)
-    // when building documentation.
-    let spiGenerateDocs = env["SPI_GENERATE_DOCS"] ?? "" == "1"
-    let enableDocs = env["SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_DOCCPLUGIN"] ?? "" == "1"
-    return spiGenerateDocs || enableDocs
-}
-
-if enableDocCPlugin {
+// Swift Package Index sets SPI_GENERATE_DOCS when it builds documentation, so it gets swift-docc-plugin too
+// (https://github.com/SwiftPackageIndex/SwiftPackageIndex-Server/issues/2336).
+if isEnabled("SWIFT_HOMOMORPHIC_ENCRYPTION_ENABLE_DOCCPLUGIN") || isEnabled("SPI_GENERATE_DOCS") {
     package.dependencies += [
         .package(url: "https://github.com/swiftlang/swift-docc-plugin", from: "1.1.0"),
     ]
 }
 
-// Set the minimum macOS version for the package
-#if canImport(Darwin)
+// Minimum OS versions, constrained by Span support. SwiftPM ignores them on other platforms.
 package.platforms = [
-    .macOS(.v26), // Constrained by use of Span
+    .macOS("26.0"),
 ]
-#endif

@@ -136,6 +136,43 @@ struct CuckooTableTests {
     }
 
     @Test
+    func freezingTableSizeKeepsSlotCount() throws {
+        let config = try CuckooTableConfig(
+            hashFunctionCount: 2,
+            maxEvictionCount: 100,
+            maxSerializedBucketSize: 50,
+            bucketCount: .allowExpansion(expansionFactor: 1.1, targetLoadFactor: 0.5),
+            slotCount: 3)
+        let frozen = try config.freezingTableSize(maxSerializedBucketSize: 50, bucketCount: 10)
+        #expect(frozen.slotCount == 3)
+    }
+
+    @Test
+    func invalidLoadFactorAndEvictionCountAreRejected() {
+        #expect(throws: PirError.self) {
+            _ = try CuckooTableConfig(
+                hashFunctionCount: 2,
+                maxEvictionCount: 100,
+                maxSerializedBucketSize: 50,
+                bucketCount: .allowExpansion(expansionFactor: 1.1, targetLoadFactor: 0))
+        }
+        #expect(throws: PirError.self) {
+            _ = try CuckooTableConfig(
+                hashFunctionCount: 2,
+                maxEvictionCount: 100,
+                maxSerializedBucketSize: 50,
+                bucketCount: .allowExpansion(expansionFactor: 1.1, targetLoadFactor: -0.5))
+        }
+        #expect(throws: PirError.self) {
+            _ = try CuckooTableConfig(
+                hashFunctionCount: 2,
+                maxEvictionCount: -1,
+                maxSerializedBucketSize: 50,
+                bucketCount: .allowExpansion(expansionFactor: 1.1, targetLoadFactor: 0.9))
+        }
+    }
+
+    @Test
     func cuckooTableSmallSlotCount() throws {
         let valueSize = 10
         let slotCount = 7

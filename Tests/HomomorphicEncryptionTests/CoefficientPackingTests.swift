@@ -80,6 +80,32 @@ struct CoefficientPackingTests {
     }
 
     @Test
+    func invalidSkipLSBsThrowInsteadOfTrapping() {
+        #expect(throws: HeError.self) {
+            let _: [UInt64] = try CoefficientPacking.bytesToCoefficients(
+                bytes: [0xFF], bitsPerCoeff: 4, decode: true, skipLSBs: 4)
+        }
+        #expect(throws: HeError.self) {
+            let _: [UInt64] = try CoefficientPacking.bytesToCoefficients(
+                bytes: [0xFF], bitsPerCoeff: 2, decode: true, skipLSBs: 4)
+        }
+        #expect(throws: HeError.self) {
+            _ = try CoefficientPacking.coefficientsToBytes(coeffs: [UInt64(1)], bitsPerCoeff: 2, skipLSBs: 4)
+        }
+    }
+
+    @Test
+    func bitsPerCoeffAboveSixtyFourIsRejected() {
+        #expect(throws: HeError.self) {
+            let _: [UInt64] = try CoefficientPacking.bytesToCoefficients(
+                bytes: [UInt8](repeating: 0xFF, count: 9), bitsPerCoeff: 65, decode: true, skipLSBs: 0)
+        }
+        #expect(throws: HeError.self) {
+            _ = try CoefficientPacking.coefficientsToBytes(coeffs: [UInt64(1)], bitsPerCoeff: 65)
+        }
+    }
+
+    @Test
     func bytesToCoeffKAT() throws {
         struct BytesToCoeffKAT<T: ScalarType> {
             let bytes: [UInt8]

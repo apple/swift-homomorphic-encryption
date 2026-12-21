@@ -88,8 +88,14 @@ public struct CuckooTableConfig: Hashable, Codable, Sendable {
     /// The configuration is valid for cuckoo buckets with serialization size at most `maxSerializedBucketSize`.
     /// - Parameter maxSerializedBucketSize: Maximum number of bytes in a serialized bucket.
     /// - Returns: A default configuration for KeywordPir queries.
+    /// - Precondition: `maxSerializedBucketSize` is at least `HashBucket.serializedSize(singleValueSize: 0)`, the
+    ///   size of a bucket with no value. The function does not throw, so a smaller value traps with a message.
     public static func defaultKeywordPir(maxSerializedBucketSize: Int) -> Self {
-        // default shouldn't throw
+        let emptyBucketSize = HashBucket.serializedSize(singleValueSize: 0)
+        precondition(
+            maxSerializedBucketSize >= emptyBucketSize,
+            "maxSerializedBucketSize must hold an empty bucket: at least \(emptyBucketSize) bytes")
+        // The remaining arguments are constants, so the configuration is valid once the size is.
         // swiftlint:disable:next force_try
         try! Self(
             hashFunctionCount: 2,
@@ -130,13 +136,15 @@ public struct CuckooTableConfig: Hashable, Codable, Sendable {
             maxEvictionCount: maxEvictionCount,
             maxSerializedBucketSize: maxSerializedBucketSize,
             bucketCount: .fixedSize(bucketCount: bucketCount),
-            multipleTables: multipleTables)
+            multipleTables: multipleTables,
+            slotCount: slotCount)
     }
 
     /// Validates the configuration is valid.
     /// - Throws: Error upon invalid configuration.
     func validate() throws {
         guard hashFunctionCount > 0,
+              maxEvictionCount >= 0,
               maxSerializedBucketSize >= HashBucket.serializedSize(singleValueSize: 0),
               slotCount > 0,
               slotCount <= HashBucket.maxSlotCount
@@ -145,7 +153,7 @@ public struct CuckooTableConfig: Hashable, Codable, Sendable {
         }
         switch bucketCount {
         case let .allowExpansion(expansionFactor: expansionFactor, targetLoadFactor: targetLoadFactor):
-            guard expansionFactor > 1.0, targetLoadFactor < 1.0 else {
+            guard expansionFactor > 1.0, targetLoadFactor > 0.0, targetLoadFactor < 1.0 else {
                 throw PirError.invalidCuckooConfig(config: self)
             }
         case let .fixedSize(bucketCount: bucketCount):

@@ -25,7 +25,8 @@ extension CoefficientPacking {
     /// - Throws: Error upon invalid `bitsPerCoeff` or `skipLSBs` arguments.
     @inlinable
     static func validate(bitsPerCoeff: Int, skipLSBs: Int) throws {
-        guard bitsPerCoeff > 0, bitsPerCoeff > skipLSBs, skipLSBs >= 0 else {
+        // Bytes are converted through a UInt64 buffer, so a coefficient cannot be wider than that.
+        guard bitsPerCoeff > 0, bitsPerCoeff <= UInt64.bitWidth, bitsPerCoeff > skipLSBs, skipLSBs >= 0 else {
             throw HeError.invalidCoefficientPacking(bitsPerCoeff: bitsPerCoeff, skipLSBs: skipLSBs)
         }
     }
@@ -59,6 +60,8 @@ extension CoefficientPacking {
     public static func bytesToCoefficients<T: ScalarType>(bytes: [UInt8], bitsPerCoeff: Int, decode: Bool,
                                                           skipLSBs: Int = 0) throws -> [T]
     {
+        // Checked before the count is computed, which divides by bitsPerCoeff - skipLSBs.
+        try validate(bitsPerCoeff: bitsPerCoeff, skipLSBs: skipLSBs)
         var coeffs: [T] = .init(
             repeating: 0,
             count: bytesToCoefficientsCoeffCount(
@@ -155,6 +158,8 @@ extension CoefficientPacking {
     public static func coefficientsToBytes(coeffs: [some ScalarType], bitsPerCoeff: Int,
                                            skipLSBs: Int = 0) throws -> [UInt8]
     {
+        // Checked before the count is computed, which would be negative for skipLSBs > bitsPerCoeff.
+        try validate(bitsPerCoeff: bitsPerCoeff, skipLSBs: skipLSBs)
         var bytes: [UInt8] = .init(
             repeating: 0,
             count: coefficientsToBytesByteCount(

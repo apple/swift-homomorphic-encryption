@@ -56,6 +56,14 @@ public struct Modulus<T: CoreScalarType>: Equatable, Sendable {
         singleWordModulus.reduce(x)
     }
 
+    /// Performs modular reduction with modulus `p`, leaving the result lazily reduced.
+    /// - Parameter x: Value to reduce.
+    /// - Returns: A value congruent to `x` modulo `p`, in `[0, 2 * p)`.
+    @inlinable
+    package func reduceLazy(_ x: T) -> T {
+        singleWordModulus.reduceLazy(x)
+    }
+
     /// Performs modular reduction with modulus `p`.
     /// - Parameter x: Value to reduce.
     /// - Returns: `x mod p` in `[0, p).`
@@ -114,22 +122,32 @@ public struct Modulus<T: CoreScalarType>: Equatable, Sendable {
 public struct DivisionModulus<T: CoreScalarType>: Equatable, Sendable {
     // See <https://en.wikipedia.org/wiki/Division_algorithm#Division_by_a_constant>
 
-    @usableFromInline let modulus: T
+    public let modulus: T
 
     /// `ceil(2^k / modulus) - 2^(T.bitWidth)` for
     /// `k = T.bitWidth + ceil(log2(modulus)`.
-    @usableFromInline let singleFactor: T
+    public let singleFactor: T
+
+    /// Low word of ``doubleFactor``.
+    /// `doubleFactor` is stored as two scalar words rather than a single `T.DoubleWidth`, and reconstructed from them
+    /// with a shift and an or. See ``ReduceModulus/factorLow``.
+    @usableFromInline let doubleFactorLow: T
+    /// High word of ``doubleFactor``.
+    @usableFromInline let doubleFactorHigh: T
 
     /// `ceil(2^k / modulus) - 2^(2 * T.bitWidth)` for
     /// `k = 2 * T.bitWidth + ceil(log2(modulus)`.
-    @usableFromInline let doubleFactor: T.DoubleWidth
+    @inlinable public var doubleFactor: T.DoubleWidth {
+        T.DoubleWidth((high: doubleFactorHigh, low: doubleFactorLow.magnitude))
+    }
 
     /// Initializes a ``DivisionModulus``.
     @inlinable
     public init(modulus: T, singleFactor: T, doubleFactor: T.DoubleWidth) {
         self.modulus = modulus
         self.singleFactor = singleFactor
-        self.doubleFactor = doubleFactor
+        self.doubleFactorHigh = doubleFactor.high
+        self.doubleFactorLow = doubleFactor.low
     }
 
     /// Computes a division by the modulus and flooring.
@@ -145,7 +163,7 @@ public struct DivisionModulus<T: CoreScalarType>: Equatable, Sendable {
         let b = doubleFactor.multipliedFullWidth(by: dividend).high
         let numerator = ((dividend &- b) &>> 1) &+ b
         let shift = modulus.ceilLog2 &- 1
-        return numerator &>> shift
+        return numerator.shiftRight(by: shift)
     }
 
     /// Computes a division by the modulus and flooring.
@@ -181,10 +199,19 @@ public struct ReduceModulus<T: CoreScalarType>: Equatable, Sendable {
 
     /// Power used in computed Barrett factor.
     @usableFromInline let shift: Int
+    /// Low word of the Barrett factor.
+    /// The Barrett factor is stored as two scalar words rather than a single `T.DoubleWidth`, and reconstructed from
+    /// them with a register shift and or, so storing it this way costs nothing.
+    @usableFromInline let factorLow: T
+    /// High word of the Barrett factor. See ``factorLow``.
+    @usableFromInline let factorHigh: T
     /// Barrett factor.
-    @usableFromInline let factor: T.DoubleWidth
+    @inlinable public var factor: T.DoubleWidth {
+        T.DoubleWidth((high: factorHigh, low: factorLow.magnitude))
+    }
+
     /// The modulus, `p`.
-    @usableFromInline let modulus: T
+    public let modulus: T
     /// `modulus.previousPowerOfTwo`.
     @usableFromInline let modulusPreviousPowerOfTwo: T
     /// `round(2^{log2(p) - 1) * 2^{T.bitWidth} / p)`.
@@ -202,11 +229,12 @@ public struct ReduceModulus<T: CoreScalarType>: Equatable, Sendable {
         precondition(modulus <= Self.max)
         self.modulus = modulus
         self.modulusPreviousPowerOfTwo = modulus.previousPowerOfTwo
+        let factor: T.DoubleWidth
         switch bound {
         case .SingleWord:
             self.shift = T.bitWidth
             // floor(2^T.bitwidth / p)
-            self.factor = T.DoubleWidth((high: 1, low: 0)) / T.DoubleWidth(modulus)
+            factor = T.DoubleWidth((high: 1, low: 0)) / T.DoubleWidth(modulus)
             if modulus.isPowerOfTwo {
                 // This should actually be `T.SignedScalar.max + 1`, but this works too.
                 // See `reduce(_ x: T.SignedScalar)` for more information.
@@ -223,7 +251,7 @@ public struct ReduceModulus<T: CoreScalarType>: Equatable, Sendable {
 
         case .DoubleWord:
             self.shift = 2 * T.bitWidth
-            self.factor =
+            factor =
                 if modulus.isPowerOfTwo {
                     T.DoubleWidth(1) << (shift - modulus.log2)
                 } else {
@@ -233,12 +261,18 @@ public struct ReduceModulus<T: CoreScalarType>: Equatable, Sendable {
             self.signedFactor = 0 // Unused
 
         case .ModulusSquared:
-            let reduceModulusAlpha = T.bitWidth - 2
+            let reduceModulusAlpha = T.bitWidth - 1
             self.shift = modulus.significantBitCount + reduceModulusAlpha
-            let numerator = T.DoubleWidth(1) << shift
-            self.factor = numerator / T.DoubleWidth(modulus)
+            // We want `floor(2^shift / p)`, which is `2^{T.bitWidth}` for `p` a power of two, and hence would not fit
+            // into a single word. Using `floor((2^shift - 1) / p)` instead yields `2^{T.bitWidth} - 1` in that case,
+            // and is unchanged for `p` not a power of two. See `reduceProduct` for why the off-by-one is harmless.
+            let numerator = (T.DoubleWidth(1) << shift) &- 1
+            factor = numerator / T.DoubleWidth(modulus)
+            assert(factor.high == 0)
             self.signedFactor = 0 // Unused
         }
+        self.factorHigh = factor.high
+        self.factorLow = factor.low
     }
 
     /// Returns `x mod p` using T.bitWidth-bit Barrett reduction.
@@ -256,10 +290,16 @@ public struct ReduceModulus<T: CoreScalarType>: Equatable, Sendable {
     /// Note, the bound on `p < 2^t / 2` comes from `2 * p < 2^t`.
     @inlinable
     public func reduce(_ x: T) -> T {
+        reduceLazy(x).subtractIfExceeds(modulus)
+    }
+
+    /// Returns a value congruent to `x` modulo `p`, in `[0, 2p)`: ``reduce(_:)`` without its final conditional
+    /// subtraction.
+    @inlinable
+    package func reduceLazy(_ x: T) -> T {
         assert(shift == T.bitWidth)
-        let qHat = x.multiplyHigh(factor.low)
-        let z = x &- qHat &* modulus
-        return z.subtractIfExceeds(modulus)
+        let qHat = x.multiplyHigh(factorLow)
+        return x &- qHat &* modulus
     }
 
     /// Returns `x mod p` in `[0, p)` for signed integer `x`.
@@ -344,17 +384,35 @@ public struct ReduceModulus<T: CoreScalarType>: Equatable, Sendable {
     ///                  \            2^{alpha - beta}                         /
     /// where `x = (x_{n + gamma - 1, ...., x_0)_2``, and modulus `p = (p_{n - 1}, ..., p_0)_2`, `p_{n-1} != 0`, and
     /// `gamma <= n`.
-    /// For `beta = -2` and `\alpha >= \gamma + 1`, we need just a single conditional subtraction.
+    ///
+    /// We use `beta = -2` and `alpha = T.bitWidth - 1`, which requires just a single conditional subtraction for all
+    /// `p <= ReduceModulus/max`. Concretely, let `t = T.bitWidth`, and write
+    /// * `factor = 2^{n + alpha} / p - e_1` for `0 <= e_1 <= 1`, where `e_1 <= 1`, rather than `e_1 < 1`, accounts for
+    ///   the off-by-one factor for `p` a power of two.
+    /// * `xShift = floor(x / 2^{n - 2}) = (x - r) / 2^{n - 2}` for `0 <= r <= 2^{n - 2} - 1`.
+    /// * `qHat = floor(xShift * factor / 2^{alpha - beta}) = xShift * factor / 2^{t + 1} - e_2` for `0 <= e_2 < 1`.
+    ///
+    /// Substituting the first two into the third yields
+    /// `qHat = (x - r) / p - xShift * e_1 / 2^{t + 1} - e_2`, so
+    /// `x / p - qHat = r / p + xShift * e_1 / 2^{t + 1} + e_2`, where
+    /// * `r / p <= (2^{n - 2} - 1) / 2^{n - 1} < 1 / 2`, using `p >= 2^{n - 1}`.
+    /// * `xShift * e_1 / 2^{t + 1} < 2^{n + 2} / 2^{t + 1} <= 1 / 2`, using `x < p^2 < 2^{2 * n}` and `n <= t - 2`.
+    /// * `e_2 < 1`.
+    ///
+    /// Hence `0 <= x / p - qHat < 2`, i.e. `0 <= x - qHat * p < 2 * p`, so a single conditional subtraction suffices.
+    /// Note, `n <= t - 2` follows from `p <= ReduceModulus/max`, and also ensures `xShift < 2^t` fits into a single
+    /// word.
     @inlinable
     public func reduceProduct(_ x: T.DoubleWidth) -> T {
         assert(x < T.DoubleWidth(modulus.multipliedFullWidth(by: modulus)))
         let n = modulus.significantBitCount
         let reduceModulusBeta = -2
         let nPlusBeta = n &+ reduceModulusBeta
-        let xShift = x &>> nPlusBeta
+        let xShift = x.shiftRight(by: nPlusBeta)
         assert(xShift <= T.max)
         assert(xShift.high == 0)
-        let qHat = xShift.low.multipliedFullWidth(by: factor.low).high
+        // Divide by `2^{alpha - beta} = 2^{T.bitWidth + 1}`.
+        let qHat = xShift.low.multipliedFullWidth(by: factorLow).high &>> 1
         let z = x.low &- qHat &* modulus
         return z.subtractIfExceeds(modulus)
     }
@@ -375,7 +433,7 @@ public struct ReduceModulus<T: CoreScalarType>: Equatable, Sendable {
 
 /// A modulus for multiplication with a constant.
 public struct MultiplyConstantModulus<T: CoreScalarType>: Equatable, Sendable {
-    @usableFromInline let multiplicand: T
+    public let multiplicand: T
     public let modulus: T
     public let factor: T
     // Barrett factor.
@@ -397,6 +455,11 @@ public struct MultiplyConstantModulus<T: CoreScalarType>: Equatable, Sendable {
             factor: divisionModulus.dividingFloor(dividend: dividend).low)
     }
 
+    /// Performs modular multiplication by ``multiplicand``, leaving the result lazily reduced.
+    ///
+    /// - Parameter rhs: Any value. This does not require `rhs < modulus`.
+    /// - Returns: A value congruent to `rhs * multiplicand` modulo ``modulus``, in `[0, 2 * modulus)`
+    /// rather than fully reduced.
     @inlinable
     public func multiplyModLazy(_ rhs: T) -> T {
         let q = rhs.multiplyHigh(factor)

@@ -13,7 +13,9 @@
 // limitations under the License.
 
 /// Scalar type.
-public protocol CoreScalarType: FixedWidthInteger, UnsignedInteger, Sendable
+///
+/// `BitwiseCopyable`, so spans of scalars can be viewed as raw bytes (`Span.bytes`, `MutableSpan.mutableBytes`).
+public protocol CoreScalarType: FixedWidthInteger, UnsignedInteger, Sendable, BitwiseCopyable
     where Self.Magnitude: Sendable
 {
     /// Scalar which can hold a product of two `ScalarType` multiplicands.
@@ -126,7 +128,20 @@ extension DoubleWidthType {
     public init(_ value: (high: Scalar, low: Scalar.Magnitude)) {
         self = (Self(value.high) &<< Scalar.bitWidth) | Self(value.low)
     }
+
+    /// Returns `self >> shift` for `shift` in `[0, Scalar.bitWidth)`.
+    @inlinable
+    func shiftRight(by shift: Int) -> Self {
+        assert((0..<Scalar.bitWidth).contains(shift))
+        return self &>> shift
+    }
 }
+
+/// An unsigned integer of a fixed width, such as `UInt8` or `UInt64`.
+///
+/// Unlike ``CoreScalarType``, it requires nothing beyond the standard library's protocols, so every standard unsigned
+/// integer is one, including widths too narrow to compute with but used to store data, such as a database of `UInt8`.
+@usableFromInline package typealias UnsignedFixedWidthInteger = FixedWidthInteger & UnsignedInteger
 
 extension UnsignedInteger where Self: FixedWidthInteger {
     /// Computes the high `Self.bitWidth` bits of `self * rhs`.
@@ -194,6 +209,12 @@ extension UnsignedInteger where Self: FixedWidthInteger {
 }
 
 extension CoreScalarType {
+    /// Computes the full product `self * rhs` as one double-width value.
+    @inlinable
+    package func multipliedDoubleWidth(by rhs: Self) -> DoubleWidth {
+        DoubleWidth(multipliedFullWidth(by: rhs))
+    }
+
     /// Computes modular exponentiation.
     ///
     /// Computes self raised to the power of `exponent` mod `modulus, i.e., `self^exponent mod modulus`.
@@ -278,7 +299,7 @@ extension FixedWidthInteger {
     /// Whether or not this value is a positive power of two.
     ///
     /// This value must be a positive nonzero integer to be considered a power of two.
-    public var isPowerOfTwo: Bool {
+    @inlinable public var isPowerOfTwo: Bool {
         self > 0 && (self & (self - 1)) == 0
     }
 

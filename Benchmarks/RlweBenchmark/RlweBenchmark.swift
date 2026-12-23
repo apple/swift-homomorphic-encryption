@@ -19,7 +19,7 @@
 public import Benchmark
 public import HomomorphicEncryption
 
-@usableFromInline nonisolated(unsafe) let benchmarkConfiguration = Benchmark.Configuration(
+@usableFromInline let benchmarkConfiguration = Benchmark.Configuration(
     metrics: [.wallClock, .mallocCountTotal, .peakMemoryResident],
     maxDuration: .seconds(3))
 

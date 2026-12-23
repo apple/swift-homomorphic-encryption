@@ -144,10 +144,7 @@ extension PlaintextMatrix {
         guard ciphertextVector.context == context else {
             throw PnnsError.wrongContext(got: ciphertextVector.context, expected: context)
         }
-        guard ciphertextVector.dimensions.columnCount == dimensions.columnCount else {
-            throw PnnsError.invalidMatrixDimensions(ciphertextVector.dimensions)
-        }
-        guard ciphertextVector.rowCount == 1 else {
+        guard ciphertextVector.dimensions.columnCount == dimensions.columnCount, ciphertextVector.rowCount == 1 else {
             throw PnnsError.invalidMatrixDimensions(ciphertextVector.dimensions)
         }
         guard ciphertextVector.ciphertexts.count == 1 else {

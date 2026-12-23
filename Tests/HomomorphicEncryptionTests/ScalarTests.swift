@@ -18,6 +18,18 @@ import ModularArithmetic
 import Testing
 
 struct ScalarTests {
+    /// Moduli exercising every valid bit width, `2...Modulus/max.significantBitCount`, including the power of two and
+    /// the largest modulus at each bit width, where the Barrett factors are least accurate.
+    static func edgeCaseModuli<T: ScalarType>(_: T.Type) -> [T] {
+        let maxModulus = Modulus<T>.max
+        var moduli: [T] = [maxModulus, maxModulus - 1, 2, 3]
+        for bitCount in 2...maxModulus.significantBitCount {
+            let powerOfTwo = T(1) << (bitCount - 1)
+            moduli += [powerOfTwo, powerOfTwo + 1, (powerOfTwo << 1) - 1]
+        }
+        return moduli.filter { $0 >= 2 && $0 <= maxModulus }
+    }
+
     @Test
     func subtractIfExceeds() {
         do {
@@ -105,6 +117,12 @@ struct ScalarTests {
     func isPowerOfTwo() {
         #expect(!(-4).isPowerOfTwo)
         #expect(!0.isPowerOfTwo)
+        // The signed edges: `self - 1` overflows at `Int.min` unless the sign check comes first.
+        #expect(!Int.min.isPowerOfTwo)
+        #expect(!(-1).isPowerOfTwo)
+        #expect(!Int.max.isPowerOfTwo)
+        #expect((1 << (Int.bitWidth - 2)).isPowerOfTwo)
+        #expect(!UInt64.max.isPowerOfTwo)
         for shift in 0..<UInt64.bitWidth {
             #expect((UInt64(1) << shift).isPowerOfTwo)
             #expect(!((UInt64(1) << shift) + 5).isPowerOfTwo)
@@ -212,13 +230,18 @@ struct ScalarTests {
     @Test
     func multiplyConstantModulus() {
         func runMultiplyConstantModulusTest<T: ScalarType>(_: T.Type) {
-            for _ in 0...100 {
-                let p = T.random(in: 0..<(1 << (T.bitWidth - 1)))
-                let x = T.random(in: 0..<p)
-                let y = T.random(in: 0..<p)
-                let modulus = MultiplyConstantModulus(multiplicand: x, modulus: p, variableTime: true)
-                let prod = modulus.multiplyMod(y)
-                #expect(prod == x.multiplyMod(y, modulus: p, variableTime: true))
+            // `MultiplyConstantModulus` requires `2 * modulus` to not overflow, i.e. `p < 2^{T.bitWidth - 1}`.
+            for shift in 2...T.bitWidth - 1 {
+                for _ in 0...100 {
+                    let p = T.random(in: 2..<(1 << shift))
+                    let x = T.random(in: 0..<p)
+                    let y = T.random(in: 0..<p)
+                    let expected = x.multiplyMod(y, modulus: p, variableTime: true)
+                    for variableTime in [true, false] {
+                        let modulus = MultiplyConstantModulus(multiplicand: x, modulus: p, variableTime: variableTime)
+                        #expect(modulus.multiplyMod(y) == expected)
+                    }
+                }
             }
         }
         runMultiplyConstantModulusTest(UInt32.self)
@@ -256,7 +279,7 @@ struct ScalarTests {
     @Test
     func dividingFloor() {
         func runDividingFloorSingleWidthTest<T: ScalarType>(_: T.Type) {
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0..<100 {
                     let p = T.random(in: 2..<(1 << shift))
                     let modulus = Modulus<T>(modulus: p, variableTime: true)
@@ -268,7 +291,7 @@ struct ScalarTests {
         }
 
         func runDividingFloorDoubleWidthTest<T: ScalarType>(_: T.Type) {
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0..<100 {
                     let p = T.random(in: 2..<(1 << shift))
                     let modulus = Modulus<T>(modulus: p, variableTime: true)
@@ -290,7 +313,7 @@ struct ScalarTests {
     @Test
     func reduceSingleWord() {
         func runReduceSingleWordTest<T: ScalarType>(_: T.Type) {
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0..<100 {
                     let p = T.random(in: 2..<(1 << shift))
                     let modulus = ReduceModulus<T>(
@@ -310,6 +333,45 @@ struct ScalarTests {
     }
 
     @Test
+    func reduceLazySingleWord() {
+        func runReduceLazySingleWordTest<T: ScalarType>(_: T.Type, expectations: KeyValuePairs<T, [T]>) {
+            for (p, expected) in expectations {
+                let reduceModulus = ReduceModulus<T>(
+                    modulus: p,
+                    bound: ReduceModulus.InputBound.SingleWord,
+                    variableTime: true)
+                let modulus = Modulus(modulus: p, variableTime: true)
+                // Limits of `[0, p)` and `[p, 2p)` and upper bounds.
+                let inputs: [T] = [0, 1, p - 1, p, 2 * p - 1, T.max - 1, T.max]
+                let lazy = inputs.map { reduceModulus.reduceLazy($0) }
+                #expect(lazy == expected, "p \(p)")
+                for (x, lazyX) in zip(inputs, lazy) {
+                    #expect(lazyX.subtractIfExceeds(p) == reduceModulus.reduce(x), "x \(x), p \(p)")
+                    #expect(modulus.reduceLazy(x) == lazyX, "x \(x), p \(p)")
+                }
+            }
+        }
+        // Moduli: smallest odd, Kyber's and Dilithium's primes, largest prime allowed (`(1 << 30) - 35`,
+        // `(1 << 62) - 57`). Expected values computed from `x - floor(x * floor(2^w / p) / 2^w) * p`, with
+        // arbitrary precision integer arithmetic.
+        runReduceLazySingleWordTest(UInt32.self, expectations: [
+            3: [0, 1, 2, 3, 2, 2, 3],
+            3329: [0, 1, 3328, 3329, 3328, 4680, 4681],
+            8_380_417: [0, 1, 8_380_416, 8_380_417, 8_380_416, 12_574_207, 12_574_208],
+            1_073_741_789: [0, 1, 1_073_741_788, 1_073_741_789, 1_073_741_788, 1_073_741_927, 1_073_741_928],
+        ])
+        runReduceLazySingleWordTest(UInt64.self, expectations: [
+            3: [0, 1, 2, 3, 2, 2, 3],
+            3329: [0, 1, 3328, 3329, 3328, 6315, 6316],
+            8_380_417: [0, 1, 8_380_416, 8_380_417, 8_380_416, 10_746_366, 10_746_367],
+            4_611_686_018_427_387_847: [
+                0, 1, 4_611_686_018_427_387_846, 4_611_686_018_427_387_847, 4_611_686_018_427_387_846,
+                4_611_686_018_427_388_073, 4_611_686_018_427_388_074,
+            ],
+        ])
+    }
+
+    @Test
     func reduceSignedSingleWord() {
         func runReduceSingleWordTest<T: ScalarType>(_: T.Type) {
             func slowSignedReduce(of x: T.SignedScalar, mod modulus: T) -> T {
@@ -317,7 +379,7 @@ struct ScalarTests {
                 return T(remainder < 0 ? remainder + T.SignedScalar(modulus) : remainder)
             }
 
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0..<100 {
                     let p = T.random(in: 3..<(1 << shift))
                     let modulus = ReduceModulus<T>(
@@ -341,9 +403,79 @@ struct ScalarTests {
     }
 
     @Test
+    func reduceModulusSquaredEdgeCases() {
+        func runReduceModulusSquaredEdgeCaseTest<T: ScalarType>(_: T.Type) {
+            for p in Self.edgeCaseModuli(T.self) {
+                let modulus = ReduceModulus(
+                    modulus: p,
+                    bound: ReduceModulus.InputBound.ModulusSquared,
+                    variableTime: true)
+                // `x * y` maximal, i.e. `reduceProduct` input closest to `p^2`.
+                #expect(modulus.multiplyMod(p - 1, p - 1) == (p - 1).multiplyMod(p - 1, modulus: p,
+                                                                                 variableTime: true))
+                for _ in 0..<100 {
+                    let x = T.random(in: 0..<p)
+                    let y = T.random(in: 0..<p)
+                    #expect(modulus.multiplyMod(x, y) == x.multiplyMod(y, modulus: p, variableTime: true))
+                }
+                continue
+            }
+        }
+        runReduceModulusSquaredEdgeCaseTest(UInt32.self)
+        runReduceModulusSquaredEdgeCaseTest(UInt64.self)
+    }
+
+    @Test
+    func reduceEdgeCases() {
+        func runReduceEdgeCaseTest<T: ScalarType>(_: T.Type) {
+            func slowSignedReduce(of x: T.SignedScalar, mod modulus: T) -> T {
+                let remainder = x.quotientAndRemainder(dividingBy: T.SignedScalar(modulus)).remainder
+                return T(remainder < 0 ? remainder + T.SignedScalar(modulus) : remainder)
+            }
+
+            for p in Self.edgeCaseModuli(T.self) {
+                let singleWordModulus = ReduceModulus(
+                    modulus: p,
+                    bound: ReduceModulus.InputBound.SingleWord,
+                    variableTime: true)
+                let doubleWordModulus = ReduceModulus(
+                    modulus: p,
+                    bound: ReduceModulus.InputBound.DoubleWord,
+                    variableTime: true)
+                let divisionModulus = Modulus(modulus: p, variableTime: true)
+
+                var singleWordInputs: [T] = [0, 1, p - 1, p, p + 1, T.max - 1, T.max]
+                var signedInputs: [T.SignedScalar] = [0, 1, -1, T.SignedScalar.min + 1, T.SignedScalar.max]
+                var doubleWordInputs: [T.DoubleWidth] = [0, 1, T.DoubleWidth(p), T.DoubleWidth.max - 1,
+                                                         T.DoubleWidth.max]
+                for _ in 0..<100 {
+                    singleWordInputs.append(T.random(in: 0...T.max))
+                    signedInputs.append(T.SignedScalar.random(in: (T.SignedScalar.min + 1)...T.SignedScalar.max))
+                    doubleWordInputs.append(T.DoubleWidth((
+                        high: T.random(in: 0...T.max),
+                        low: T.Magnitude.random(in: 0...T.Magnitude.max))))
+                }
+                for x in singleWordInputs {
+                    #expect(singleWordModulus.reduce(x) == x % p)
+                    #expect(divisionModulus.dividingFloor(dividend: x) == x / p)
+                }
+                for x in signedInputs {
+                    #expect(singleWordModulus.reduce(x) == slowSignedReduce(of: x, mod: p))
+                }
+                for x in doubleWordInputs {
+                    #expect(doubleWordModulus.reduce(x) == T(x % T.DoubleWidth(p)))
+                    #expect(divisionModulus.dividingFloor(dividend: x) == x / T.DoubleWidth(p))
+                }
+            }
+        }
+        runReduceEdgeCaseTest(UInt32.self)
+        runReduceEdgeCaseTest(UInt64.self)
+    }
+
+    @Test
     func reduceModulusSquared() {
         func runReduceModulusSquaredTest<T: ScalarType>(_: T.Type) {
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0...100 {
                     let p = T.random(in: 2..<(1 << shift))
                     let modulus = ReduceModulus(
@@ -364,7 +496,7 @@ struct ScalarTests {
     @Test
     func reduceDoubleWord() {
         func runReduceDoubleWordTest<T: ScalarType>(_: T.Type) {
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0...100 {
                     let p = T.random(in: 2..<(1 << shift))
                     let modulus = ReduceModulus(
@@ -386,7 +518,7 @@ struct ScalarTests {
     @Test
     func reduceMultiplyMod() {
         func runReduceMultiplyModTest<T: ScalarType>(_: T.Type) {
-            for shift in 2..<T.bitWidth - 3 {
+            for shift in 2...T.bitWidth - 2 {
                 for _ in 0...100 {
                     let p = T.random(in: 2..<(1 << shift))
                     let modulus = ReduceModulus(
@@ -577,5 +709,33 @@ struct ScalarTests {
         }
         runTest(modulus: Int32(1 << 31 - 63))
         runTest(modulus: Int64(1 << 62))
+    }
+
+    /// The double-width product is the full product: UInt32 against UInt64 arithmetic, UInt64 against the high and low
+    /// words of known products at the edges.
+    @Test
+    func multipliedDoubleWidth() {
+        let uint32Edges: [UInt32] = [0, 1, 2, UInt32.max - 1, UInt32.max]
+        for lhs in uint32Edges {
+            for rhs in uint32Edges {
+                #expect(lhs.multipliedDoubleWidth(by: rhs) == UInt64(lhs) * UInt64(rhs))
+            }
+        }
+        // `lhs * rhs = high * 2^64 + low`.
+        struct KnownProduct {
+            let lhs: UInt64, rhs: UInt64, high: UInt64, low: UInt64
+        }
+        let uint64Products = [
+            KnownProduct(lhs: 0, rhs: UInt64.max, high: 0, low: 0),
+            KnownProduct(lhs: 1, rhs: UInt64.max, high: 0, low: UInt64.max),
+            KnownProduct(lhs: 2, rhs: UInt64.max, high: 1, low: UInt64.max - 1),
+            KnownProduct(lhs: UInt64.max, rhs: UInt64.max, high: UInt64.max - 1, low: 1),
+            KnownProduct(lhs: 1 << 32, rhs: 1 << 32, high: 1, low: 0),
+        ]
+        for known in uint64Products {
+            let product = known.lhs.multipliedDoubleWidth(by: known.rhs)
+            #expect(product.high == known.high)
+            #expect(product.low == known.low)
+        }
     }
 }

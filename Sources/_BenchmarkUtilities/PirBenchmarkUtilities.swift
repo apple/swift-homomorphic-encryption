@@ -19,7 +19,7 @@ import ApplicationProtobuf
 import Foundation
 import HomomorphicEncryptionProtobuf
 
-@usableFromInline nonisolated(unsafe) let pirBenchmarkConfiguration = Benchmark.Configuration(
+@usableFromInline let pirBenchmarkConfiguration = Benchmark.Configuration(
     metrics: [
         .wallClock,
         .mallocCountTotal,
@@ -109,7 +109,7 @@ public struct PirDatabaseConfig: Sendable {
 }
 
 /// Configuration for PIR benchmarks.
-public struct PirBenchmarkConfig<Scalar: ScalarType> {
+public struct PirBenchmarkConfig<Scalar: ScalarType>: Sendable {
     /// Database configuration.
     public let databaseConfig: PirDatabaseConfig
     /// Encryption parameters configuration.
@@ -492,7 +492,7 @@ public func keywordPirBenchmark<PirUtil: PirUtilProtocol>(
 
 // MARK: - Serialization benchmarks
 
-@usableFromInline nonisolated(unsafe) let pirSerializationBenchmarkConfiguration = Benchmark.Configuration(
+@usableFromInline let pirSerializationBenchmarkConfiguration = Benchmark.Configuration(
     metrics: [.wallClock, .mallocCountTotal, .peakMemoryResident],
     maxDuration: .seconds(3))
 

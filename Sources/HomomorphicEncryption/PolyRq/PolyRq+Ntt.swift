@@ -332,10 +332,8 @@ extension PolyContext {
         while modulus != context.moduli.last, let nextContext = context.next {
             context = nextContext
         }
-        guard modulus == context.moduli.last else {
-            throw HeError.invalidPolyContext(context)
-        }
-        guard let nttContext = context.nttContext, let modulusReduceFactor = context.reduceModuli.last
+        guard modulus == context.moduli.last, let nttContext = context.nttContext,
+              let modulusReduceFactor = context.reduceModuli.last
         else {
             throw HeError.invalidPolyContext(context)
         }

@@ -39,9 +39,13 @@ fi
 # ------------------------------------------------------------
 UNWANTED_PINS=(
   "hdrhistogram-swift"
-  "package-benchmark"
+  "benchmark"
+  "malloc-interposer"
   "package-jemalloc"
   "swift-atomics"
+  "swift-docc-plugin"
+  "swift-docc-symbolkit"
+  "swift-runtime-interposer"
   "swift-system"
   "texttable"
 )
@@ -64,5 +68,7 @@ if [[ "$(echo "$CHANGED_LINES" | wc -l)" -eq 2 ]] \
   && echo "$CHANGED_LINES" | grep -q 'originHash' \
   && [[ "$(echo "$CHANGED_LINES" | grep -v 'originHash')" == "" ]]; then
   ORIGINAL_HASH="$(git diff HEAD Package.resolved | grep '^-.*originHash' | sed 's/^-.*"originHash" : "//' | sed 's/".*//')"
-  sed -i '' "s/\"originHash\" : \".*\"/\"originHash\" : \"$ORIGINAL_HASH\"/" Package.resolved
+  # Portable in-place edit (GNU and BSD sed differ on `-i`): rewrite via a temp file.
+  sed "s/\"originHash\" : \".*\"/\"originHash\" : \"$ORIGINAL_HASH\"/" Package.resolved > Package.resolved.tmp \
+    && mv Package.resolved.tmp Package.resolved
 fi

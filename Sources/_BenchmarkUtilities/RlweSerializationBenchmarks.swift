@@ -16,7 +16,7 @@ public import Benchmark
 public import HomomorphicEncryption
 public import HomomorphicEncryptionProtobuf
 
-@usableFromInline nonisolated(unsafe) let rlweSerializationBenchmarkConfiguration = Benchmark.Configuration(
+@usableFromInline let rlweSerializationBenchmarkConfiguration = Benchmark.Configuration(
     metrics: [.wallClock, .mallocCountTotal, .peakMemoryResident],
     maxDuration: .seconds(3))
 

@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import Foundation
 package import HomomorphicEncryption
-import ModularArithmetic
 package import PrivateInformationRetrieval
+import Foundation
+import ModularArithmetic
 import Testing
 
 extension Sequence {
